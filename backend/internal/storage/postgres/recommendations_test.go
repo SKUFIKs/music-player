@@ -364,8 +364,8 @@ func TestIntegrationLoadDataset(t *testing.T) {
 		edge2.TargetDurationSec != 150 || edge2.TargetCoverURL != "" {
 		t.Errorf("edge2 = %+v", edge2)
 	}
-	if len(dataset.Playlists) != 2 {
-		t.Fatalf("dataset playlists = %d, want 2", len(dataset.Playlists))
+	if len(dataset.Playlists) != 1 {
+		t.Fatalf("dataset playlists = %d, want 1 (only Alice's private playlist)", len(dataset.Playlists))
 	}
 	playlistsByID := make(map[uuid.UUID][]uuid.UUID)
 	for _, playlist := range dataset.Playlists {
@@ -374,8 +374,8 @@ func TestIntegrationLoadDataset(t *testing.T) {
 	if ids := playlistsByID[playlist1]; len(ids) != 2 || ids[0] != track1 || ids[1] != track3 {
 		t.Errorf("playlist1 tracks = %v, want [%s %s]", ids, track1, track3)
 	}
-	if ids := playlistsByID[playlist2]; len(ids) != 1 || ids[0] != track2 {
-		t.Errorf("playlist2 tracks = %v, want [%s]", ids, track2)
+	if _, leaked := playlistsByID[playlist2]; leaked {
+		t.Errorf("another user's private playlist %s leaked into dataset", playlist2)
 	}
 }
 

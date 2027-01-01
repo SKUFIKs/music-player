@@ -6,16 +6,19 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import okhttp3.Authenticator
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.Route
 
 /**
- * OkHttp client for media relay and cover requests. It adds the current JWT to
- * every request, proactively refreshes a token that is about to expire, and on
- * HTTP 401 rotates the token pair once through the shared API refresher before
- * retrying the original request.
+ * OkHttp client for media relay and cover requests. It adds the current JWT
+ * only to requests whose scheme, host and port match the configured server,
+ * proactively refreshes a token that is about to expire, and on HTTP 401
+ * rotates the token pair once through the shared API refresher before retrying
+ * the original request. Third-party URLs are fetched without credentials.
  *
  * No client-side proxy is configured: all traffic goes directly to the
  * configured backend HTTPS API (system VPN, if enabled, is transparent).
@@ -31,15 +34,19 @@ class AuthorizedHttpClient(
         .retryOnConnectionFailure(true)
         .addInterceptor(
             Interceptor { chain ->
+                val originalRequest = chain.request()
+                if (!isTrustedOrigin(originalRequest.url)) {
+                    return@Interceptor chain.proceed(originalRequest)
+                }
                 var token = sessionStore.accessToken()
                 if (!token.isNullOrBlank() && isJwtExpiringSoon(token)) {
                     val refreshed = refreshAccessToken(token)
                     token = refreshed ?: sessionStore.accessToken()
                 }
                 val request = if (token.isNullOrBlank()) {
-                    chain.request()
+                    originalRequest
                 } else {
-                    chain.request().newBuilder()
+                    originalRequest.newBuilder()
                         .header("Authorization", "Bearer $token")
                         .build()
                 }
@@ -48,6 +55,9 @@ class AuthorizedHttpClient(
         )
         .authenticator(
             Authenticator { _: Route?, response: Response ->
+                if (!isTrustedOrigin(response.request.url)) {
+                    return@Authenticator null
+                }
                 if (responseCount(response) >= MAX_AUTH_ATTEMPTS) {
                     return@Authenticator null
                 }
@@ -62,6 +72,13 @@ class AuthorizedHttpClient(
             },
         )
         .build()
+
+    private fun isTrustedOrigin(requestUrl: HttpUrl): Boolean {
+        val serverUrl = sessionStore.serverUrl().toHttpUrlOrNull() ?: return false
+        return requestUrl.scheme == serverUrl.scheme &&
+            requestUrl.host == serverUrl.host &&
+            requestUrl.port == serverUrl.port
+    }
 
     private fun refreshAccessToken(failedToken: String?): String? =
         runBlocking {

@@ -272,6 +272,29 @@ func assertAdminAnalyticsIndexes(t *testing.T, ctx context.Context, db *testDB, 
 	}
 }
 
+func assertRefreshTokenFamilyColumn(t *testing.T, ctx context.Context, db *testDB, want bool) {
+	t.Helper()
+	var exists bool
+	if err := db.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1
+			FROM information_schema.columns
+			WHERE table_schema = current_schema()
+			  AND table_name = 'refresh_tokens'
+			  AND column_name = 'family_id'
+			  AND is_nullable = 'NO'
+		)
+	`).Scan(&exists); err != nil {
+		t.Fatalf("check refresh_tokens.family_id column: %v", err)
+	}
+	if exists != want {
+		t.Errorf("refresh_tokens.family_id present = %v, want %v", exists, want)
+	}
+	if got := migrationIndexExists(t, ctx, db, "idx_refresh_tokens_family_id"); got != want {
+		t.Errorf("idx_refresh_tokens_family_id present = %v, want %v", got, want)
+	}
+}
+
 func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 	db := newTestDB(t)
 	ctx := testContext(t)
@@ -296,10 +319,11 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 		}
 	}
 
-	assertDBVersion(t, 3)
+	assertDBVersion(t, 4)
 	assertMigrationTables(t, ctx, db, stage1Tables, true)
 	assertStage3SchemaObjects(t, ctx, db, true)
 	assertAdminAnalyticsIndexes(t, ctx, db, true)
+	assertRefreshTokenFamilyColumn(t, ctx, db, true)
 
 	// Verify defaults and relationships introduced by migration 00002.
 	userID := uuid.MustParse("aaaaaaaa-aaaa-7aaa-8aaa-aaaaaaaaaaa1")
@@ -468,8 +492,9 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 	if err := RunMigrations(ctx, db.dsn); err != nil {
 		t.Fatalf("third RunMigrations() error = %v", err)
 	}
-	assertDBVersion(t, 3)
+	assertDBVersion(t, 4)
 	assertAdminAnalyticsIndexes(t, ctx, db, true)
+	assertRefreshTokenFamilyColumn(t, ctx, db, true)
 	if got := countRows(t, ctx, db, "users"); got != 1 {
 		t.Fatalf("users after repeated migrations = %d, want 1", got)
 	}
@@ -495,30 +520,32 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 		_ = provider.Close()
 	}()
 
-	// Rolling back only migration 00003 removes the admin analytics indexes
-	// while keeping migration 00002 objects intact.
+	// Rolling back 00004 removes refresh-token families while keeping all
+	// earlier schema objects intact.
 	if _, err := provider.Down(ctx); err != nil {
-		t.Fatalf("goose Down() to version 2 error = %v", err)
+		t.Fatalf("goose Down() to version 3 error = %v", err)
 	}
 	version, err := provider.GetDBVersion(ctx)
 	if err != nil {
 		t.Fatalf("goose GetDBVersion() after first Down: %v", err)
 	}
-	if version != 2 {
-		t.Fatalf("goose version after first Down = %d, want 2", version)
+	if version != 3 {
+		t.Fatalf("goose version after first Down = %d, want 3", version)
 	}
-	assertMigrationTables(t, ctx, db, stage1Tables, true)
-	assertStage3SchemaObjects(t, ctx, db, true)
-	assertAdminAnalyticsIndexes(t, ctx, db, false)
-
-	// Re-applying 00003 restores the indexes and preserves legacy rows.
-	if _, err := provider.Up(ctx); err != nil {
-		t.Fatalf("goose Up() to version 3 error = %v", err)
-	}
-	assertDBVersion(t, 3)
 	assertMigrationTables(t, ctx, db, stage1Tables, true)
 	assertStage3SchemaObjects(t, ctx, db, true)
 	assertAdminAnalyticsIndexes(t, ctx, db, true)
+	assertRefreshTokenFamilyColumn(t, ctx, db, false)
+
+	// Re-applying 00004 restores the column and preserves legacy rows.
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up() to version 4 error = %v", err)
+	}
+	assertDBVersion(t, 4)
+	assertMigrationTables(t, ctx, db, stage1Tables, true)
+	assertStage3SchemaObjects(t, ctx, db, true)
+	assertAdminAnalyticsIndexes(t, ctx, db, true)
+	assertRefreshTokenFamilyColumn(t, ctx, db, true)
 	if err := db.pool.QueryRow(ctx, `
 		SELECT target_external_id, target_duration_sec, target_cover_url
 		FROM similar_tracks_cache
@@ -533,7 +560,10 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 		)
 	}
 
-	// Rolling back 00003 and 00002 keeps the stage 1 schema intact.
+	// Rolling back 00004, 00003 and 00002 keeps the stage 1 schema intact.
+	if _, err := provider.Down(ctx); err != nil {
+		t.Fatalf("goose Down() from version 4 to 3 error = %v", err)
+	}
 	if _, err := provider.Down(ctx); err != nil {
 		t.Fatalf("goose Down() from version 3 to 2 error = %v", err)
 	}
@@ -550,15 +580,20 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 	assertMigrationTables(t, ctx, db, stage1Tables, true)
 	assertStage3SchemaObjects(t, ctx, db, false)
 	assertAdminAnalyticsIndexes(t, ctx, db, false)
+	assertRefreshTokenFamilyColumn(t, ctx, db, false)
 
-	// Re-applying 00002 and 00003 restores all stage 3 objects and indexes.
+	// Re-applying 00002, 00003 and 00004 restores every migration object.
 	if _, err := provider.Up(ctx); err != nil {
 		t.Fatalf("goose Up() to version 3 error = %v", err)
 	}
-	assertDBVersion(t, 3)
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up() to version 4 error = %v", err)
+	}
+	assertDBVersion(t, 4)
 	assertMigrationTables(t, ctx, db, stage1Tables, true)
 	assertStage3SchemaObjects(t, ctx, db, true)
 	assertAdminAnalyticsIndexes(t, ctx, db, true)
+	assertRefreshTokenFamilyColumn(t, ctx, db, true)
 	if err := db.pool.QueryRow(ctx, `
 		SELECT target_external_id, target_duration_sec, target_cover_url
 		FROM similar_tracks_cache
@@ -574,7 +609,7 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 	}
 
 	// Rolling back all migrations removes the whole schema, and Up restores it.
-	for _, wantVersion := range []int64{2, 1, 0} {
+	for _, wantVersion := range []int64{3, 2, 1, 0} {
 		if _, err := provider.Down(ctx); err != nil {
 			t.Fatalf("goose Down() to version %d error = %v", wantVersion, err)
 		}
@@ -589,12 +624,14 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 	assertMigrationTables(t, ctx, db, stage1Tables, false)
 	assertStage3SchemaObjects(t, ctx, db, false)
 	assertAdminAnalyticsIndexes(t, ctx, db, false)
+	assertRefreshTokenFamilyColumn(t, ctx, db, false)
 
 	if _, err := provider.Up(ctx); err != nil {
 		t.Fatalf("goose Up() from empty schema error = %v", err)
 	}
-	assertDBVersion(t, 3)
+	assertDBVersion(t, 4)
 	assertMigrationTables(t, ctx, db, stage1Tables, true)
 	assertStage3SchemaObjects(t, ctx, db, true)
 	assertAdminAnalyticsIndexes(t, ctx, db, true)
+	assertRefreshTokenFamilyColumn(t, ctx, db, true)
 }

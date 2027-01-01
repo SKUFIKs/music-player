@@ -17,7 +17,9 @@ import (
 	"music-player-backend/internal/youtube"
 )
 
-var youtubeVideoIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+var youtubeVideoIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
+
+const maxConcurrentAudioStreams = 64
 
 type searchTracksResponse struct {
 	Items []youtube.Track `json:"items"`
@@ -177,6 +179,11 @@ func (a *api) relayAudioStream(w http.ResponseWriter, r *http.Request, videoID s
 		writeError(w, http.StatusServiceUnavailable, "YOUTUBE_UNAVAILABLE", "YouTube client is not configured")
 		return
 	}
+	if !a.acquireStreamSlot() {
+		writeError(w, http.StatusTooManyRequests, "STREAM_LIMIT_REACHED", "Too many active audio streams")
+		return
+	}
+	defer a.releaseStreamSlot()
 	stream, err := a.deps.YouTube.OpenAudioStream(
 		r.Context(),
 		videoID,
@@ -228,6 +235,24 @@ func (a *api) relayAudioStream(w http.ResponseWriter, r *http.Request, videoID s
 	}
 	if _, err := io.Copy(writer, stream.Body); err != nil && r.Context().Err() == nil {
 		a.logger.Warn("audio stream relay interrupted", "video_id", videoID, "error", err)
+	}
+}
+
+func (a *api) acquireStreamSlot() bool {
+	if a.streamSlots == nil {
+		return true
+	}
+	select {
+	case a.streamSlots <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (a *api) releaseStreamSlot() {
+	if a.streamSlots != nil {
+		<-a.streamSlots
 	}
 }
 

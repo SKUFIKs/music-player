@@ -12,6 +12,8 @@ import (
 	"music-player-backend/internal/domain"
 )
 
+const maxListeningEventsPerRequest = 200
+
 type resolveTrackRequest struct {
 	Provider    string `json:"provider"`
 	ExternalID  string `json:"external_id"`
@@ -167,6 +169,13 @@ func (a *api) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Events) == 0 {
 		a.handleError(w, validationError("events must not be empty"))
+		return
+	}
+	if len(req.Events) > maxListeningEventsPerRequest {
+		a.handleError(
+			w,
+			validationError("events must contain at most %d items", maxListeningEventsPerRequest),
+		)
 		return
 	}
 

@@ -123,11 +123,17 @@ func run(ctx context.Context) error {
 		Addr:              cfg.HTTPAddr,
 		Handler:           apiHandler,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 	metricsServer := &http.Server{
 		Addr:              cfg.MetricsAddr,
 		Handler:           metricsMux,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 
 	return serveServers(ctx, logger,

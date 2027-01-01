@@ -1,5 +1,50 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
+val appVersionName = providers.gradleProperty("appVersionName")
+    .orElse(providers.environmentVariable("APP_VERSION_NAME"))
+    .orElse("1.0")
+    .get()
+val appVersionCode = providers.gradleProperty("appVersionCode")
+    .orElse(providers.environmentVariable("APP_VERSION_CODE"))
+    .orElse("1")
+    .get()
+    .toIntOrNull()
+    ?: error("APP_VERSION_CODE must be an integer")
+require(appVersionCode > 0) { "APP_VERSION_CODE must be positive" }
+
+val releaseKeystorePath = providers.environmentVariable("ANDROID_KEYSTORE_PATH").orNull?.trim().orEmpty()
+val releaseKeystorePassword = providers.environmentVariable("ANDROID_KEYSTORE_PASSWORD").orNull.orEmpty()
+val releaseKeyAlias = providers.environmentVariable("ANDROID_KEY_ALIAS").orNull?.trim().orEmpty()
+val releaseKeyPassword = providers.environmentVariable("ANDROID_KEY_PASSWORD").orNull.orEmpty()
+val releaseSigningValues = listOf(
+    releaseKeystorePath,
+    releaseKeystorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+)
+val releaseSigningConfigured = releaseSigningValues.all { it.isNotBlank() }
+val requireReleaseSigning = providers.gradleProperty("requireReleaseSigning")
+    .orElse(providers.environmentVariable("REQUIRE_RELEASE_SIGNING"))
+    .orElse("false")
+    .get()
+    .equals("true", ignoreCase = true)
+
+if (releaseSigningValues.any { it.isNotBlank() } && !releaseSigningConfigured) {
+    error(
+        "Incomplete release signing configuration: set ANDROID_KEYSTORE_PATH, " +
+            "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD.",
+    )
+}
+if (requireReleaseSigning && !releaseSigningConfigured) {
+    error(
+        "Release signing is required: configure ANDROID_KEYSTORE_PATH, " +
+            "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD.",
+    )
+}
+if (releaseSigningConfigured && !file(releaseKeystorePath).isFile) {
+    error("Release keystore not found: $releaseKeystorePath")
+}
+
 // The Android unit-test worker on Windows cannot load classes from a
 // non-ASCII build path. Resolve the project directory through its 8.3 short
 // alias (which still points to the same physical folder) so tests can run
@@ -25,6 +70,15 @@ plugins {
     alias(libs.plugins.composeCompiler)
     alias(libs.plugins.kotlinSerialization)
     alias(libs.plugins.sqldelight)
+}
+
+configurations.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "com.google.guava" && requested.name == "guava") {
+            useVersion("33.8.0-android")
+            because("33.7.2+ fixes GHSA-xxph-c9ww-hj94 deserialization memory exhaustion")
+        }
+    }
 }
 
 kotlin {
@@ -68,6 +122,7 @@ kotlin {
                 implementation(kotlin("test"))
                 implementation(libs.kotlinx.coroutines.test)
                 implementation(libs.ktor.client.mock)
+                implementation(libs.multiplatform.settings.test)
             }
         }
 
@@ -108,12 +163,23 @@ android {
         applicationId = "app.music"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
     }
 
     sourceSets["main"].manifest.srcFile("src/androidMain/AndroidManifest.xml")
     sourceSets["main"].res.srcDirs("src/androidMain/res")
+
+    signingConfigs {
+        if (releaseSigningConfigured) {
+            create("release") {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
 
     buildTypes {
         getByName("debug") {
@@ -121,6 +187,9 @@ android {
         }
         getByName("release") {
             isMinifyEnabled = false
+            if (releaseSigningConfigured) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

@@ -191,8 +191,13 @@ func (h *recommendationHandler) handleWave(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *recommendationHandler) handleRelated(w http.ResponseWriter, r *http.Request) {
-	if _, ok := principalFromContext(r.Context()); !ok {
+	principal, ok := principalFromContext(r.Context())
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Unauthorized")
+		return
+	}
+	if principal.Role != domain.RoleAdmin {
+		writeError(w, http.StatusForbidden, "FORBIDDEN", "Forbidden")
 		return
 	}
 	if h.service == nil {

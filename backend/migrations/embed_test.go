@@ -185,3 +185,36 @@ var adminAnalyticsIndexes = []string{
 	"idx_listening_events_created_at",
 	"idx_invite_codes_created_at",
 }
+
+func TestEmbeddedRefreshTokenFamilyMigration(t *testing.T) {
+	const migrationName = "00004_refresh_token_families.sql"
+	content, err := fs.ReadFile(FS, migrationName)
+	if err != nil {
+		t.Fatalf("read embedded migration %s: %v", migrationName, err)
+	}
+	sql := string(content)
+	upIndex := strings.Index(sql, "-- +goose Up")
+	downIndex := strings.Index(sql, "-- +goose Down")
+	if upIndex == -1 || downIndex == -1 || upIndex >= downIndex {
+		t.Fatal("refresh token family migration must define Up before Down")
+	}
+	up := sql[upIndex:downIndex]
+	down := sql[downIndex:]
+	for _, fragment := range []string{
+		"ADD COLUMN family_id UUID",
+		"ALTER COLUMN family_id SET NOT NULL",
+		"CREATE INDEX idx_refresh_tokens_family_id",
+	} {
+		if !strings.Contains(up, fragment) {
+			t.Errorf("refresh token family Up migration does not contain %q", fragment)
+		}
+	}
+	for _, fragment := range []string{
+		"DROP INDEX IF EXISTS idx_refresh_tokens_family_id",
+		"DROP COLUMN family_id",
+	} {
+		if !strings.Contains(down, fragment) {
+			t.Errorf("refresh token family Down migration does not contain %q", fragment)
+		}
+	}
+}

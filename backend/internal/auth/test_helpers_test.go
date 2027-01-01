@@ -35,6 +35,7 @@ type fakeRepository struct {
 	createInviteCalls int
 
 	registerUserFn       func(context.Context, RegisterParams) (domain.User, error)
+	checkInviteFn        func(context.Context, string, time.Time) error
 	findUserByUsernameFn func(context.Context, string) (domain.User, error)
 	findUserByIDFn       func(context.Context, uuid.UUID) (domain.User, error)
 	saveRefreshTokenFn   func(context.Context, domain.RefreshToken) error
@@ -48,6 +49,13 @@ func (f *fakeRepository) RegisterUser(ctx context.Context, params RegisterParams
 		return domain.User{}, errUnexpectedCall
 	}
 	return f.registerUserFn(ctx, params)
+}
+
+func (f *fakeRepository) CheckInvite(ctx context.Context, code string, now time.Time) error {
+	if f.checkInviteFn == nil {
+		return nil
+	}
+	return f.checkInviteFn(ctx, code, now)
 }
 
 func (f *fakeRepository) FindUserByUsername(ctx context.Context, username string) (domain.User, error) {

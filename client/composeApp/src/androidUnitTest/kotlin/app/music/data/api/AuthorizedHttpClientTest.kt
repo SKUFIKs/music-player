@@ -154,6 +154,68 @@ class AuthorizedHttpClientTest {
     }
 
     @Test
+    fun doesNotSendBearerTokenOrRefreshToDifferentOrigin() = runBlocking {
+        val authHeaders = Collections.synchronizedList(mutableListOf<String?>())
+        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val serverThread = thread(isDaemon = true) {
+            server.accept().use { socket ->
+                val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                var authorization: String? = null
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    if (line.startsWith("Authorization:", ignoreCase = true)) {
+                        authorization = line.substringAfter(':').trim()
+                    }
+                }
+                authHeaders += authorization
+                socket.getOutputStream().apply {
+                    write(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                            .toByteArray(Charsets.ISO_8859_1),
+                    )
+                    flush()
+                }
+            }
+        }
+        val refreshCalls = AtomicInteger(0)
+        val harness = ApiTestHarness { _ ->
+            refreshCalls.incrementAndGet()
+            respond(
+                content = """{"access_token":"unexpected","refresh_token":"unexpected"}""",
+                status = HttpStatusCode.OK,
+                headers = jsonHeaders(),
+            )
+        }
+        try {
+            val sessionStore = SettingsSessionStore(InMemoryKeyValueStorage())
+            // Same host, but a different port — a different origin.
+            sessionStore.setServerUrl("http://127.0.0.1:1")
+            sessionStore.saveTokens("access-secret", "refresh-secret")
+            val api = MusicApiClient(harness.httpClient, sessionStore)
+            val authorized = AuthorizedHttpClient(sessionStore, api)
+
+            authorized.client.newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:${server.localPort}/external-cover.jpg")
+                    .build(),
+            ).execute().use { response ->
+                assertEquals(200, response.code)
+                assertEquals("ok", response.body?.string())
+            }
+
+            assertEquals(listOf<String?>(null), authHeaders.toList())
+            assertEquals(0, refreshCalls.get())
+            assertEquals("access-secret", sessionStore.accessToken())
+            assertEquals("refresh-secret", sessionStore.refreshToken())
+        } finally {
+            harness.close()
+            server.close()
+            serverThread.join(2000)
+        }
+    }
+
+    @Test
     fun jwtExpiryDetectionReadsExpClaimAndIgnoresOpaqueTokens() {
         val now = 1_800_000_000_000L
         val expiringSoon = jwtWithExpirySeconds(now / 1000 + 10)

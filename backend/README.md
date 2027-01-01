@@ -47,7 +47,7 @@ Prometheus. Реализованы задачи Этапа 1 из
 
 ## Стек
 
-- Go 1.24+
+- Go 1.26.12+
 - PostgreSQL 17, `pgx/v5`, `goose/v3`
 - `chi/v5`
 - `prometheus/client_golang`
@@ -141,7 +141,7 @@ docker compose up --build -d
 
 ## Локальный запуск API
 
-Нужны Go 1.24+ и доступный PostgreSQL 17. Для локальной БД из Compose:
+Нужны Go 1.26.12+ и доступный PostgreSQL 17. Для локальной БД из Compose:
 
 ```powershell
 docker compose up -d postgres

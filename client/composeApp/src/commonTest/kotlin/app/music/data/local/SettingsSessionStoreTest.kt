@@ -70,6 +70,24 @@ class SettingsSessionStoreTest {
     }
 
     @Test
+    fun changingServerOriginClearsTokensButSameOriginDoesNot() {
+        val storage = InMemoryKeyValueStorage()
+        val store = SettingsSessionStore(storage)
+        store.setServerUrl("https://music.example")
+        store.saveTokens("access", "refresh")
+
+        store.setServerUrl("https://MUSIC.example/")
+        assertTrue(store.isLoggedIn())
+        store.setServerUrl("https://music.example/api")
+        assertTrue(store.isLoggedIn())
+
+        store.setServerUrl("https://other.example")
+        assertFalse(store.isLoggedIn())
+        assertNull(store.accessToken())
+        assertNull(store.refreshToken())
+    }
+
+    @Test
     fun proxyConfigPersistsAllFieldsAndUpdatesProvider() {
         val storage = InMemoryKeyValueStorage()
         val provider = FakeProxyConfigProvider()

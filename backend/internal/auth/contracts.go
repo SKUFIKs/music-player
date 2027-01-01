@@ -58,6 +58,9 @@ type RegisterParams struct {
 // Repository is the persistence contract required by the auth service.
 type Repository interface {
 	RegisterUser(ctx context.Context, params RegisterParams) (domain.User, error)
+	// CheckInvite cheaply verifies that an invite can be used before costly
+	// password hashing. RegisterUser still consumes it atomically.
+	CheckInvite(ctx context.Context, code string, now time.Time) error
 	FindUserByUsername(ctx context.Context, username string) (domain.User, error)
 	// FindUserByID returns the user with the given id or
 	// domain.ErrUserNotFound when no such user exists.

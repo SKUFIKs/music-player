@@ -1303,6 +1303,10 @@ func (r *rotatingRepository) FindUserByUsername(context.Context, string) (domain
 	return domain.User{}, errUnexpectedCall
 }
 
+func (r *rotatingRepository) CheckInvite(context.Context, string, time.Time) error {
+	return nil
+}
+
 func (r *rotatingRepository) FindUserByID(context.Context, uuid.UUID) (domain.User, error) {
 	return domain.User{}, errUnexpectedCall
 }

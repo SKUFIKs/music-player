@@ -46,6 +46,7 @@ func (i InviteCode) IsExpired(now time.Time) bool {
 
 type RefreshToken struct {
 	ID         uuid.UUID
+	FamilyID   uuid.UUID
 	UserID     uuid.UUID
 	TokenHash  string
 	DeviceName string

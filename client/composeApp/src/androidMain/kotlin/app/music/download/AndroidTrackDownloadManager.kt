@@ -618,6 +618,8 @@ class AndroidTrackDownloadManager(
     }
 
     private fun isRetryableDownloadError(error: Throwable): Boolean = when (error) {
+        is DownloadSizeLimitException -> false
+
         is DownloadHttpException -> error.statusCode == 401 ||
             error.statusCode == 408 ||
             error.statusCode == 429 ||
@@ -692,6 +694,9 @@ class AndroidTrackDownloadManager(
                                 } else {
                                     null
                                 }
+                            if (total != null && !isTrackSizeWithinLimit(total)) {
+                                throw DownloadSizeLimitException()
+                            }
                             if (expectedOffset == 0L && total != null) {
                                 val usable = downloadsDir.usableSpace
                                 if (usable > 0 &&
@@ -720,6 +725,9 @@ class AndroidTrackDownloadManager(
                                         output.write(buffer, 0, read)
                                         written += read
                                         val absoluteDownloaded = expectedOffset + written
+                                        if (!isTrackSizeWithinLimit(absoluteDownloaded)) {
+                                            throw DownloadSizeLimitException()
+                                        }
                                         val now = SystemClock.elapsedRealtime()
                                         if (now - lastReport >= PROGRESS_UPDATE_INTERVAL_MS ||
                                             (total != null && absoluteDownloaded >= total)
@@ -997,6 +1005,9 @@ class AndroidTrackDownloadManager(
 
     private class DownloadHttpException(val statusCode: Int) : IOException("HTTP $statusCode")
 
+    private class DownloadSizeLimitException :
+        IOException("Размер аудиофайла превышает допустимый лимит")
+
     private companion object {
         const val DOWNLOADS_DIR_NAME = "audio_downloads"
         const val KEY_LIKED_SONGS_ENABLED = "downloads.liked_songs.enabled"
@@ -1013,9 +1024,13 @@ class AndroidTrackDownloadManager(
 }
 
 private const val LEGACY_SINGLE_CHUNK_BYTES = 512L * 1024L
+internal const val MAX_TRACK_DOWNLOAD_BYTES = 256L * 1024L * 1024L
 
 internal fun isUsableDownloadedFileSize(sizeBytes: Long): Boolean =
     sizeBytes > 0L && sizeBytes != LEGACY_SINGLE_CHUNK_BYTES
+
+internal fun isTrackSizeWithinLimit(sizeBytes: Long): Boolean =
+    sizeBytes in 0L..MAX_TRACK_DOWNLOAD_BYTES
 
 internal data class DownloadContentRange(
     val start: Long,

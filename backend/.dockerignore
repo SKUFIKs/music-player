@@ -18,3 +18,9 @@ tmp/
 temp/
 docs/
 README.md
+ansible/
+*.key
+*.pem
+*.p12
+*.jks
+certs/

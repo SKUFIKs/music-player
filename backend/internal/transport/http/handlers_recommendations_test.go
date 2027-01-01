@@ -339,6 +339,16 @@ func TestRecommendationHandlerRelated(t *testing.T) {
 		}
 	})
 
+	t.Run("forbidden for regular user", func(t *testing.T) {
+		service := &fakeRecommendationService{}
+		handler := NewRecommendationHandler(service, nil)
+		rec := serveRecommendation(t, handler, http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/related", validBody, userID, domain.RoleUser, true)
+		assertAPIError(t, rec, http.StatusForbidden, "FORBIDDEN")
+		if _, related, _ := service.calls(); related != 0 {
+			t.Fatalf("service.IngestRelated calls = %d, want 0", related)
+		}
+	})
+
 	invalidCases := []struct {
 		name   string
 		target string
@@ -372,7 +382,7 @@ func TestRecommendationHandlerRelated(t *testing.T) {
 			if target == "" {
 				target = "/api/v1/tracks/" + trackID.String() + "/related"
 			}
-			rec := serveRecommendation(t, handler, http.MethodPost, target, tc.body, userID, domain.RoleUser, true)
+			rec := serveRecommendation(t, handler, http.MethodPost, target, tc.body, userID, domain.RoleAdmin, true)
 			assertAPIError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
 			if _, related, _ := service.calls(); related != 0 {
 				t.Fatalf("service.IngestRelated called %d times on invalid request", related)
@@ -387,7 +397,7 @@ func TestRecommendationHandlerRelated(t *testing.T) {
 			},
 		}
 		handler := NewRecommendationHandler(service, nil)
-		rec := serveRecommendation(t, handler, http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/related", validBody, userID, domain.RoleUser, true)
+		rec := serveRecommendation(t, handler, http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/related", validBody, userID, domain.RoleAdmin, true)
 		assertAPIError(t, rec, http.StatusNotFound, "TRACK_NOT_FOUND")
 	})
 
@@ -399,7 +409,7 @@ func TestRecommendationHandlerRelated(t *testing.T) {
 		}
 		logs := &bytes.Buffer{}
 		handler := NewRecommendationHandler(service, slog.New(slog.NewTextHandler(logs, nil)))
-		rec := serveRecommendation(t, handler, http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/related", validBody, userID, domain.RoleUser, true)
+		rec := serveRecommendation(t, handler, http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/related", validBody, userID, domain.RoleAdmin, true)
 		assertAPIError(t, rec, http.StatusInternalServerError, "INTERNAL_ERROR")
 		if !strings.Contains(logs.String(), "upsert exploded") {
 			t.Errorf("unknown error not logged: %s", logs.String())
@@ -413,7 +423,7 @@ func TestRecommendationHandlerRelated(t *testing.T) {
 			},
 		}
 		handler := NewRecommendationHandler(service, nil)
-		rec := serveRecommendation(t, handler, http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/related", validBody, userID, domain.RoleUser, true)
+		rec := serveRecommendation(t, handler, http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/related", validBody, userID, domain.RoleAdmin, true)
 		if rec.Code != http.StatusAccepted {
 			t.Fatalf("status = %d, want 202; body = %s", rec.Code, rec.Body.String())
 		}
@@ -650,12 +660,22 @@ func TestMountRecommendationRoutesWithAuthenticate(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/related",
 			strings.NewReader(`{"provider":"yt_related","items":[{"external_id":"e","artist":"a","title":"t","duration_sec":120}]}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer user")
+		req.Header.Set("Authorization", "Bearer admin")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusAccepted {
 			t.Fatalf("status = %d, want 202; body = %s", rec.Code, rec.Body.String())
 		}
+	})
+
+	t.Run("related user forbidden", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/related",
+			strings.NewReader(`{"provider":"yt_related","items":[{"external_id":"e","artist":"a","title":"t","duration_sec":120}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer user")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		assertAPIError(t, rec, http.StatusForbidden, "FORBIDDEN")
 	})
 
 	t.Run("stats admin", func(t *testing.T) {

@@ -239,6 +239,58 @@ describe('ApiClient', () => {
     expect(client.restoreSession()).toBeNull()
   })
 
+  it('does not invalidate a new login when an old refresh finishes late', async () => {
+    let resolveRefresh!: (response: Response) => void
+    const refreshResponse = new Promise<Response>((resolve) => {
+      resolveRefresh = resolve
+    })
+    let refreshRequested = false
+    const fetchMock = vi.fn<FetchFn>().mockImplementation(async (input, init) => {
+      const url = String(input)
+      const auth = authHeader(init)
+      if (url.includes('/api/v1/admin/overview')) {
+        if (auth === 'Bearer access-1') {
+          return errorResponse(401, 'UNAUTHORIZED', 'Unauthorized')
+        }
+        if (auth === 'Bearer access-2') return jsonResponse(overviewDto(7))
+        throw new Error(`Unexpected auth header ${auth}`)
+      }
+      if (url.endsWith('/api/v1/auth/refresh')) {
+        refreshRequested = true
+        return refreshResponse
+      }
+      if (url.endsWith('/api/v1/auth/login')) {
+        return jsonResponse({
+          user: { id: 'a1', username: 'root', role: 'admin' },
+          access_token: 'access-2',
+          refresh_token: 'refresh-2',
+        })
+      }
+      throw new Error(`Unexpected URL ${url}`)
+    })
+    const store = new MemorySessionStore()
+    store.saved = { ...adminSession }
+    const { client } = createClient(fetchMock, store)
+    client.restoreSession()
+    const listener = vi.fn()
+    client.onSessionInvalidated(listener)
+
+    const staleRequest = client.getOverview(7).catch((caught: unknown) => caught)
+    await vi.waitFor(() => expect(refreshRequested).toBe(true))
+
+    client.logout()
+    await client.login('root', 'new-password')
+    const freshOverview = await client.getOverview(7)
+    resolveRefresh(errorResponse(401, 'INVALID_REFRESH_TOKEN', 'expired'))
+
+    const staleError = await staleRequest
+    expect(staleError).toBeInstanceOf(ApiError)
+    expect(freshOverview.summary.totalEvents).toBe(20)
+    expect(store.saved?.accessToken).toBe('access-2')
+    expect(store.saved?.refreshToken).toBe('refresh-2')
+    expect(listener).not.toHaveBeenCalled()
+  })
+
   it('parses API errors and wraps network failures', async () => {
     const fetchMock = vi
       .fn<FetchFn>()

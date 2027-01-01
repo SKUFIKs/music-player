@@ -138,7 +138,7 @@
   environment:
     PGPASSWORD: "{{ pg_repl_password }}"
   when: pg_replica_initialized.rc != 0
-  no_log: false
+  no_log: true
 
 - name: Start PostgreSQL 18 replica container
   become: true

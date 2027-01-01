@@ -1,0 +1,5 @@
+/.github/ @SKUFIKs
+/backend/deploy/ @SKUFIKs
+/backend/ansible/ @SKUFIKs
+/client/composeApp/build.gradle.kts @SKUFIKs
+/scripts/ @SKUFIKs

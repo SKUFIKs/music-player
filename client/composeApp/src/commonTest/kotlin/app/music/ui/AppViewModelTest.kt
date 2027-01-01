@@ -517,7 +517,7 @@ class AppViewModelTest {
 
     @Test
     fun saveSettingsValidatesNormalizesAndPersists() {
-        val harness = Harness(loggedIn = true)
+        val harness = Harness(loggedIn = true, settingsUrl = "http://music.local:18080")
         val vm = harness.viewModel
 
         vm.onServerUrlChange("  http://music.local:18080/  ")
@@ -542,6 +542,22 @@ class AppViewModelTest {
         assertEquals("URL сервера должен начинаться с http:// или https://", vm.uiState.value.settingsError)
         assertNull(vm.uiState.value.settingsMessage)
         assertEquals("http://music.local:18080", harness.settings.url)
+    }
+
+    @Test
+    fun changingServerOriginLogsOutAndStopsPlayback() {
+        val harness = Harness(loggedIn = true)
+        val vm = harness.viewModel
+
+        vm.onServerUrlChange("https://another-music.example")
+        vm.saveSettings()
+
+        assertEquals(SessionUiState.LoggedOut, vm.uiState.value.session)
+        assertEquals("Сервер изменён. Войдите снова.", vm.uiState.value.authNotice)
+        assertEquals(1, harness.auth.logoutCalls)
+        assertEquals(1, harness.player.stopCalls)
+        assertEquals("https://another-music.example", harness.settings.url)
+        assertEquals("https://another-music.example", vm.uiState.value.settingsDraft.serverUrl)
     }
 
     @Test

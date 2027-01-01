@@ -1,6 +1,6 @@
 [versions]
 agp = "8.6.1"
-kotlin = "2.1.21"
+kotlin = "2.4.21"
 composeMultiplatform = "1.8.1"
 androidx-activity = "1.10.1"
 androidx-lifecycle = "2.9.0"
@@ -42,6 +42,7 @@ sqldelight-sqlite-driver = { module = "app.cash.sqldelight:sqlite-driver", versi
 
 multiplatform-settings = { module = "com.russhwolf:multiplatform-settings", version.ref = "settings" }
 multiplatform-settings-no-arg = { module = "com.russhwolf:multiplatform-settings-no-arg", version.ref = "settings" }
+multiplatform-settings-test = { module = "com.russhwolf:multiplatform-settings-test", version.ref = "settings" }
 
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 

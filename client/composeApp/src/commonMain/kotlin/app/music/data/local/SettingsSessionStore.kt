@@ -6,6 +6,7 @@ import app.music.domain.ProxyConfigProvider
 import app.music.domain.ProxyType
 import app.music.domain.SettingsRepository
 import app.music.domain.User
+import app.music.domain.sameServerOrigin
 import kotlinx.serialization.json.Json
 
 class SettingsSessionStore(
@@ -26,7 +27,12 @@ class SettingsSessionStore(
         normalizeServerUrl(storage.getString(KEY_SERVER_URL))
 
     override fun setServerUrl(url: String) {
-        storage.putString(KEY_SERVER_URL, normalizeServerUrl(url))
+        val previousUrl = serverUrl()
+        val normalizedUrl = normalizeServerUrl(url)
+        storage.putString(KEY_SERVER_URL, normalizedUrl)
+        if (!sameServerOrigin(previousUrl, normalizedUrl)) {
+            clearSession()
+        }
     }
 
     override fun proxyConfig(): ProxyConfig {

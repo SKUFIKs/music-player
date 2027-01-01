@@ -224,8 +224,9 @@ func (s *Store) LoadDataset(
 	playlistRows, err := s.pool.Query(ctx, `
 		SELECT id, owner_id
 		FROM playlists
+		WHERE owner_id = $1 OR is_collaborative = true
 		ORDER BY id ASC
-	`)
+	`, userID)
 	if err != nil {
 		return recommendation.Dataset{}, fmt.Errorf("load playlists: %w", err)
 	}

@@ -16,16 +16,25 @@ import (
 
 const minJWTSecretLength = 32
 
+const (
+	maxUsernameLength     = 64
+	maxPasswordLength     = 256
+	maxDeviceNameLength   = 128
+	maxInviteCodeLength   = 128
+	maxConcurrentPassword = 4
+)
+
 // Service implements registration, login, refresh-token rotation and invites.
 // It keeps no per-request state in memory.
 type Service struct {
-	repo       Repository
-	secret     []byte
-	accessTTL  time.Duration
-	refreshTTL time.Duration
-	hasher     *argon2Hasher
-	now        func() time.Time
-	random     io.Reader
+	repo          Repository
+	secret        []byte
+	accessTTL     time.Duration
+	refreshTTL    time.Duration
+	hasher        *argon2Hasher
+	now           func() time.Time
+	random        io.Reader
+	passwordSlots chan struct{}
 }
 
 // NewService validates the dependencies and creates an auth service.
@@ -48,13 +57,14 @@ func NewService(
 	}
 
 	return &Service{
-		repo:       repo,
-		secret:     []byte(jwtSecret),
-		accessTTL:  accessTTL,
-		refreshTTL: refreshTTL,
-		hasher:     newArgon2Hasher(defaultArgon2Params()),
-		now:        time.Now,
-		random:     rand.Reader,
+		repo:          repo,
+		secret:        []byte(jwtSecret),
+		accessTTL:     accessTTL,
+		refreshTTL:    refreshTTL,
+		hasher:        newArgon2Hasher(defaultArgon2Params()),
+		now:           time.Now,
+		random:        rand.Reader,
+		passwordSlots: make(chan struct{}, maxConcurrentPassword),
 	}, nil
 }
 
@@ -70,18 +80,33 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (Session, e
 	if strings.TrimSpace(input.InviteCode) == "" {
 		problems = append(problems, "invite_code is required")
 	}
+	if len(input.Username) > maxUsernameLength {
+		problems = append(problems, fmt.Sprintf("username must be at most %d characters", maxUsernameLength))
+	}
+	if len(input.Password) > maxPasswordLength {
+		problems = append(problems, fmt.Sprintf("password must be at most %d characters", maxPasswordLength))
+	}
+	if len(input.InviteCode) > maxInviteCodeLength {
+		problems = append(problems, fmt.Sprintf("invite_code must be at most %d characters", maxInviteCodeLength))
+	}
+	if len(input.DeviceName) > maxDeviceNameLength {
+		problems = append(problems, fmt.Sprintf("device_name must be at most %d characters", maxDeviceNameLength))
+	}
 	if len(problems) > 0 {
 		return Session{}, validationError(problems)
 	}
 
 	deviceName := normalizeDeviceName(input.DeviceName)
+	now := s.currentTime()
 
-	passwordHash, err := s.hasher.Hash(input.Password)
+	if err := s.repo.CheckInvite(ctx, input.InviteCode, now); err != nil {
+		return Session{}, err
+	}
+
+	passwordHash, err := s.hashPassword(ctx, input.Password)
 	if err != nil {
 		return Session{}, fmt.Errorf("hash password: %w", err)
 	}
-
-	now := s.currentTime()
 
 	userID, err := uuid.NewV7()
 	if err != nil {
@@ -143,6 +168,21 @@ func (s *Service) Login(ctx context.Context, input LoginInput) (Session, error) 
 	if len(problems) > 0 {
 		return Session{}, validationError(problems)
 	}
+	if len(input.Username) > maxUsernameLength {
+		return Session{}, validationError([]string{
+			fmt.Sprintf("username must be at most %d characters", maxUsernameLength),
+		})
+	}
+	if len(input.Password) > maxPasswordLength {
+		return Session{}, validationError([]string{
+			fmt.Sprintf("password must be at most %d characters", maxPasswordLength),
+		})
+	}
+	if len(input.DeviceName) > maxDeviceNameLength {
+		return Session{}, validationError([]string{
+			fmt.Sprintf("device_name must be at most %d characters", maxDeviceNameLength),
+		})
+	}
 
 	deviceName := normalizeDeviceName(input.DeviceName)
 
@@ -154,7 +194,7 @@ func (s *Service) Login(ctx context.Context, input LoginInput) (Session, error) 
 		return Session{}, err
 	}
 
-	matches, err := s.hasher.Verify(input.Password, user.PasswordHash)
+	matches, err := s.verifyPassword(ctx, input.Password, user.PasswordHash)
 	if err != nil || !matches {
 		return Session{}, domain.ErrInvalidCredentials
 	}
@@ -290,6 +330,35 @@ func (s *Service) CurrentUser(ctx context.Context, userID uuid.UUID) (domain.Use
 
 func (s *Service) currentTime() time.Time {
 	return s.now().UTC()
+}
+
+func (s *Service) hashPassword(ctx context.Context, password string) (string, error) {
+	if err := s.acquirePasswordSlot(ctx); err != nil {
+		return "", err
+	}
+	defer s.releasePasswordSlot()
+	return s.hasher.Hash(password)
+}
+
+func (s *Service) verifyPassword(ctx context.Context, password, encodedHash string) (bool, error) {
+	if err := s.acquirePasswordSlot(ctx); err != nil {
+		return false, err
+	}
+	defer s.releasePasswordSlot()
+	return s.hasher.Verify(password, encodedHash)
+}
+
+func (s *Service) acquirePasswordSlot(ctx context.Context) error {
+	select {
+	case s.passwordSlots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) releasePasswordSlot() {
+	<-s.passwordSlots
 }
 
 func normalizeDeviceName(deviceName string) string {

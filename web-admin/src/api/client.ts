@@ -254,7 +254,8 @@ export class ApiClient implements AdminApi, AdminClientContract {
   private readonly fetchImpl: typeof fetch
   private readonly store: SessionStore
   private session: StoredSession | null = null
-  private refreshPromise: Promise<string> | null = null
+  private sessionGeneration = 0
+  private refreshState: { generation: number; promise: Promise<string> } | null = null
   private readonly invalidatedListeners = new Set<() => void>()
 
   constructor(options: ApiClientOptions = {}) {
@@ -274,6 +275,7 @@ export class ApiClient implements AdminApi, AdminClientContract {
       return null
     }
     this.session = stored
+    this.sessionGeneration += 1
     return stored
   }
 
@@ -320,12 +322,16 @@ export class ApiClient implements AdminApi, AdminClientContract {
       },
     }
     this.session = session
+    this.sessionGeneration += 1
+    this.refreshState = null
     this.store.save(session)
     return session
   }
 
   logout(): void {
     this.session = null
+    this.sessionGeneration += 1
+    this.refreshState = null
     this.store.clear()
   }
 
@@ -405,7 +411,9 @@ export class ApiClient implements AdminApi, AdminClientContract {
     const retry = await this.authenticatedFetch(path, init, refreshedToken)
     if (retry.status === 401) {
       await retry.body?.cancel()
-      this.invalidateSession()
+      if (this.session?.accessToken === refreshedToken) {
+        this.invalidateSession()
+      }
       throw new ApiError(401, 'SESSION_EXPIRED', 'Сессия истекла. Войдите снова.')
     }
     if (!retry.ok) throw await this.toApiError(retry)
@@ -425,19 +433,21 @@ export class ApiClient implements AdminApi, AdminClientContract {
   private async refreshAccessToken(failedAccessToken: string): Promise<string> {
     const current = this.requireSession()
     if (current.accessToken !== failedAccessToken) return current.accessToken
-    if (this.refreshPromise) return this.refreshPromise
+    const generation = this.sessionGeneration
+    if (this.refreshState?.generation === generation) return this.refreshState.promise
 
     const refreshToken = current.refreshToken
-    const pending = this.performRefresh(refreshToken)
-    this.refreshPromise = pending
+    const pending = this.performRefresh(refreshToken, generation)
+    const state = { generation, promise: pending }
+    this.refreshState = state
     try {
       return await pending
     } finally {
-      if (this.refreshPromise === pending) this.refreshPromise = null
+      if (this.refreshState === state) this.refreshState = null
     }
   }
 
-  private async performRefresh(refreshToken: string): Promise<string> {
+  private async performRefresh(refreshToken: string, generation: number): Promise<string> {
     const response = await this.fetchRaw('/api/v1/auth/refresh', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -446,7 +456,9 @@ export class ApiClient implements AdminApi, AdminClientContract {
     if (!response.ok) {
       if ([400, 401, 403].includes(response.status)) {
         await response.body?.cancel()
-        this.invalidateSession()
+        if (this.sessionGeneration === generation && this.session?.refreshToken === refreshToken) {
+          this.invalidateSession()
+        }
         throw new ApiError(401, 'SESSION_EXPIRED', 'Сессия истекла. Войдите снова.')
       }
       throw await this.toApiError(response)
@@ -454,7 +466,7 @@ export class ApiClient implements AdminApi, AdminClientContract {
 
     const pair = (await response.json()) as TokenPairDto
     const active = this.session
-    if (!active || active.refreshToken !== refreshToken) {
+    if (!active || active.refreshToken !== refreshToken || generation !== this.sessionGeneration) {
       throw new ApiError(401, 'SESSION_EXPIRED', 'Сессия завершена. Войдите снова.')
     }
     const updated: StoredSession = {
@@ -469,6 +481,8 @@ export class ApiClient implements AdminApi, AdminClientContract {
 
   private invalidateSession(): void {
     this.session = null
+    this.sessionGeneration += 1
+    this.refreshState = null
     this.store.clear()
     this.invalidatedListeners.forEach((listener) => listener())
   }

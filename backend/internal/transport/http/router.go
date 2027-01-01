@@ -8,8 +8,10 @@ import (
 )
 
 type api struct {
-	deps   Dependencies
-	logger *slog.Logger
+	deps        Dependencies
+	logger      *slog.Logger
+	streamSlots chan struct{}
+	authLimiter *ipRateLimiter
 }
 
 // NewRouter builds the HTTP handler for the public API.
@@ -22,8 +24,10 @@ func NewRouter(deps Dependencies) http.Handler {
 	}
 
 	a := &api{
-		deps:   deps,
-		logger: deps.Logger,
+		deps:        deps,
+		logger:      deps.Logger,
+		streamSlots: make(chan struct{}, maxConcurrentAudioStreams),
+		authLimiter: newIPRateLimiter(authRequestsPerMinute, authRateBurst),
 	}
 
 	r := chi.NewRouter()
@@ -41,9 +45,9 @@ func NewRouter(deps Dependencies) http.Handler {
 	r.Get("/health/live", a.handleLive)
 	r.Get("/health/ready", a.handleReady)
 
-	r.Post("/api/v1/auth/register", a.handleRegister)
-	r.Post("/api/v1/auth/login", a.handleLogin)
-	r.Post("/api/v1/auth/refresh", a.handleRefresh)
+	r.With(a.authRateLimit).Post("/api/v1/auth/register", a.handleRegister)
+	r.With(a.authRateLimit).Post("/api/v1/auth/login", a.handleLogin)
+	r.With(a.authRateLimit).Post("/api/v1/auth/refresh", a.handleRefresh)
 
 	r.With(a.authenticate).Post("/api/v1/tracks/resolve-sync", a.handleResolveTrack)
 	r.With(a.authenticate).Put("/api/v1/tracks/{id}/reaction", a.handleReaction)

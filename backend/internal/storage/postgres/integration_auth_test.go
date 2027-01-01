@@ -602,6 +602,26 @@ func TestIntegrationRotateRefreshToken(t *testing.T) {
 		if got := countRows(t, ctx, db, "refresh_tokens"); got != 2 {
 			t.Errorf("refresh_tokens count after replay = %d, want 2", got)
 		}
+		var newRevokedAt *time.Time
+		if err := db.pool.QueryRow(ctx, `
+			SELECT revoked_at FROM refresh_tokens WHERE token_hash = $1
+		`, newToken.TokenHash).Scan(&newRevokedAt); err != nil {
+			t.Fatalf("query rotated token after reuse: %v", err)
+		}
+		if newRevokedAt == nil {
+			t.Error("rotated descendant token was not revoked after replay of its predecessor")
+		}
+		var oldFamily, newFamily uuid.UUID
+		if err := db.pool.QueryRow(ctx, `
+			SELECT
+				(SELECT family_id FROM refresh_tokens WHERE token_hash = $1),
+				(SELECT family_id FROM refresh_tokens WHERE token_hash = $2)
+		`, oldToken.TokenHash, newToken.TokenHash).Scan(&oldFamily, &newFamily); err != nil {
+			t.Fatalf("query refresh token families: %v", err)
+		}
+		if oldFamily == uuid.Nil || oldFamily != newFamily {
+			t.Errorf("token family ids = %s / %s, want same non-nil family", oldFamily, newFamily)
+		}
 	})
 
 	t.Run("expired and unknown tokens", func(t *testing.T) {

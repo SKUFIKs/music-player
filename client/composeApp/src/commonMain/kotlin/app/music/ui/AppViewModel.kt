@@ -18,6 +18,7 @@ import app.music.domain.SettingsRepository
 import app.music.domain.Track
 import app.music.domain.TrackDownloadManager
 import app.music.domain.User
+import app.music.domain.sameServerOrigin
 import app.music.extractor.AudioSourceProvider
 import app.music.lyrics.LrcParser
 import app.music.navigation.AppDestination
@@ -450,6 +451,8 @@ class AppViewModel(
         }
 
         val normalizedUrl = normalizeServerUrl(draft.serverUrl)
+        val previousUrl = settingsRepository.serverUrl()
+        val serverOriginChanged = !sameServerOrigin(previousUrl, normalizedUrl)
         try {
             settingsRepository.setServerUrl(normalizedUrl)
             settingsRepository.setProxyConfig(buildProxyConfig(draft))
@@ -463,12 +466,42 @@ class AppViewModel(
             return
         }
 
+        if (serverOriginChanged) {
+            handleServerOriginChanged()
+            return
+        }
+
         _uiState.update {
             it.copy(
                 settingsDraft = it.settingsDraft.copy(serverUrl = normalizedUrl),
                 settingsMessage = "Настройки сохранены",
                 settingsError = null,
             )
+        }
+    }
+
+    private fun handleServerOriginChanged() {
+        cancelFeatureJobs()
+        resetTransientState()
+        runCatching { authRepository.logout() }
+        _uiState.update { state ->
+            state.copy(
+                session = SessionUiState.LoggedOut,
+                authNotice = "Сервер изменён. Войдите снова.",
+                authForm = AuthFormUiState(),
+                settingsDraft = readSettingsDraft(),
+                settingsMessage = null,
+                settingsError = null,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                audioPlayerController.stop()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Throwable) {
+                // Playback is already stopped after a security-driven logout.
+            }
         }
     }
 

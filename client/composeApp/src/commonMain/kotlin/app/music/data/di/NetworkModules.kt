@@ -8,6 +8,7 @@ import app.music.data.local.DownloadedTracksStore
 import app.music.data.local.LikedTracksCache
 import app.music.data.local.SettingsKeyValueStorage
 import app.music.data.local.SettingsSessionStore
+import app.music.data.local.StringCipher
 import app.music.data.local.SqlDelightDownloadedTracksStore
 import app.music.data.local.SqlDelightEventQueue
 import app.music.data.local.SqlDelightLikedTracksCache
@@ -31,7 +32,12 @@ import org.koin.dsl.module
  * provide [Settings], [MusicDatabase] and the Ktor engine.
  */
 val networkCommonModule = module {
-    single<KeyValueStorage> { SettingsKeyValueStorage(get<Settings>()) }
+    single<KeyValueStorage> {
+        SettingsKeyValueStorage(
+            settings = get<Settings>(),
+            cipher = getOrNull<StringCipher>(),
+        )
+    }
 
     single {
         SettingsSessionStore(

@@ -498,7 +498,7 @@ paths:
       operationId: ingestListeningEvents
       summary: Загрузить пакет событий прослушивания
       description: >-
-        Принимает непустой батч событий (поддержка офлайн-буфера клиента).
+        Принимает батч от 1 до 200 событий (поддержка офлайн-буфера клиента).
         События и метрики применяются только после успешной записи всего батча.
       security:
         - bearerAuth: []
@@ -525,9 +525,9 @@ paths:
                 ingested: 1
         '400':
           description: >-
-            `VALIDATION_ERROR` — некорректный JSON, пустой events, ошибка любого
-            элемента (track_id, event_type, listen_percent, occurred_at не RFC3339)
-            или неизвестные поля.
+            `VALIDATION_ERROR` — некорректный JSON, пустой events, более 200
+            событий, ошибка любого элемента (track_id, event_type, listen_percent,
+            occurred_at не RFC3339) или неизвестные поля.
           content:
             application/json:
               schema:
@@ -735,7 +735,10 @@ paths:
     post:
       tags: [Recommendations]
       operationId: ingestRelatedTracks
-      summary: Принять похожие треки от клиента
+      summary: Принять похожие треки (только admin)
+      description: >-
+        Обновляет общий граф рекомендаций. Доступно только пользователю с ролью
+        admin, поскольку связи влияют на рекомендации всех пользователей.
       security:
         - bearerAuth: []
       parameters:
@@ -757,6 +760,8 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/TrackNotFound'
         '500':
@@ -1737,6 +1742,7 @@ components:
         events:
           type: array
           minItems: 1
+          maxItems: 200
           items:
             $ref: '#/components/schemas/ListeningEvent'
     EventsIngestedResponse:

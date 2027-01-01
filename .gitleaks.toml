@@ -1,0 +1,17 @@
+title = "Music Player gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Documented local/test placeholders and test fixtures"
+regexes = [
+  '''postgres://music:music@''',
+  '''test-only-jwt-secret-at-least-32-characters-long''',
+  '''replace-with-a-random-secret-of-at-least-32-characters''',
+  '''postgres://user:pass@%zz/db''',
+  '''0123456789abcdef0123456789abcdef''',
+]
+paths = [
+  '''backend/\.env\.example''',
+]

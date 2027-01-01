@@ -42,4 +42,12 @@ class DownloadRangeTest {
         assertTrue(isUsableDownloadedFileSize(512L * 1024L + 1L))
         assertTrue(isUsableDownloadedFileSize(2_330_000L))
     }
+
+    @Test
+    fun enforcesMaximumSingleTrackDownloadSize() {
+        assertTrue(isTrackSizeWithinLimit(0L))
+        assertTrue(isTrackSizeWithinLimit(MAX_TRACK_DOWNLOAD_BYTES))
+        assertFalse(isTrackSizeWithinLimit(MAX_TRACK_DOWNLOAD_BYTES + 1L))
+        assertFalse(isTrackSizeWithinLimit(-1L))
+    }
 }

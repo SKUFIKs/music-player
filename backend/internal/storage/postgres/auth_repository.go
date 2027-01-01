@@ -19,6 +19,33 @@ type dbExecutor interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 }
 
+// CheckInvite verifies that an invite exists and is currently usable without
+// consuming it. RegisterUser performs the authoritative check atomically.
+func (s *Store) CheckInvite(ctx context.Context, code string, now time.Time) error {
+	var (
+		usedAt    *time.Time
+		expiresAt time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT used_at, expires_at
+		FROM invite_codes
+		WHERE code = $1
+	`, code).Scan(&usedAt, &expiresAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return domain.ErrInviteNotFound
+		}
+		return fmt.Errorf("check invite code: %w", err)
+	}
+	if usedAt != nil {
+		return domain.ErrInviteAlreadyUsed
+	}
+	if !now.Before(expiresAt) {
+		return domain.ErrInviteExpired
+	}
+	return nil
+}
+
 // RegisterUser atomically consumes an invite, creates the user and stores the
 // initial refresh token.
 func (s *Store) RegisterUser(ctx context.Context, params auth.RegisterParams) (domain.User, error) {
@@ -166,21 +193,48 @@ func (s *Store) RotateRefreshToken(
 	var (
 		oldTokenID uuid.UUID
 		userID     uuid.UUID
+		familyID   uuid.UUID
 		deviceName string
+		revokedAt  *time.Time
+		expiresAt  time.Time
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT id, user_id, device_name
+		SELECT id, user_id, family_id, device_name, revoked_at, expires_at
 		FROM refresh_tokens
 		WHERE token_hash = $1
-		  AND revoked_at IS NULL
-		  AND expires_at > $2
 		FOR UPDATE
-	`, oldTokenHash, now).Scan(&oldTokenID, &userID, &deviceName)
+	`, oldTokenHash).Scan(
+		&oldTokenID,
+		&userID,
+		&familyID,
+		&deviceName,
+		&revokedAt,
+		&expiresAt,
+	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.User{}, domain.ErrRefreshTokenInvalid
 		}
 		return domain.User{}, fmt.Errorf("load refresh token for rotation: %w", err)
+	}
+
+	if revokedAt != nil {
+		// A rotated token presented again indicates theft or replay. Revoke the
+		// whole token family before returning the generic invalid-token error.
+		if _, err := tx.Exec(ctx, `
+			UPDATE refresh_tokens
+			SET revoked_at = $2
+			WHERE family_id = $1 AND revoked_at IS NULL
+		`, familyID, now); err != nil {
+			return domain.User{}, fmt.Errorf("revoke refresh token family: %w", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return domain.User{}, fmt.Errorf("commit refresh token reuse revocation: %w", err)
+		}
+		return domain.User{}, domain.ErrRefreshTokenInvalid
+	}
+	if !now.Before(expiresAt) {
+		return domain.User{}, domain.ErrRefreshTokenInvalid
 	}
 
 	tag, err := tx.Exec(ctx, `
@@ -198,6 +252,7 @@ func (s *Store) RotateRefreshToken(
 	rotated := newToken
 	rotated.UserID = userID
 	rotated.DeviceName = deviceName
+	rotated.FamilyID = familyID
 	if err := insertRefreshToken(ctx, tx, rotated, now); err != nil {
 		return domain.User{}, err
 	}
@@ -251,6 +306,10 @@ func insertRefreshToken(
 		}
 		id = generated
 	}
+	familyID := token.FamilyID
+	if familyID == uuid.Nil {
+		familyID = id
+	}
 
 	deviceName := token.DeviceName
 	if strings.TrimSpace(deviceName) == "" {
@@ -267,9 +326,11 @@ func insertRefreshToken(
 	}
 
 	_, err := exec.Exec(ctx, `
-		INSERT INTO refresh_tokens (id, user_id, token_hash, device_name, expires_at, revoked_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, id, token.UserID, token.TokenHash, deviceName, token.ExpiresAt, timePtrArg(token.RevokedAt), createdAt)
+		INSERT INTO refresh_tokens (
+			id, user_id, token_hash, device_name, expires_at, revoked_at, created_at, family_id
+		)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+	`, id, token.UserID, token.TokenHash, deviceName, token.ExpiresAt, timePtrArg(token.RevokedAt), createdAt, familyID)
 	if err != nil {
 		return fmt.Errorf("insert refresh token: %w", err)
 	}
