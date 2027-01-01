@@ -188,6 +188,12 @@ func (s *Service) Login(ctx context.Context, input LoginInput) (Session, error) 
 	deviceName := normalizeDeviceName(input.DeviceName)
 
 	user, err := s.repo.FindUserByUsername(ctx, input.Username)
+	if errors.Is(err, domain.ErrUserNotFound) {
+		normalized := NormalizeUsernameForLookup(input.Username)
+		if normalized != input.Username {
+			user, err = s.repo.FindUserByUsername(ctx, normalized)
+		}
+	}
 	if err != nil {
 		if errors.Is(err, domain.ErrUserNotFound) {
 			return Session{}, domain.ErrInvalidCredentials
