@@ -90,6 +90,7 @@ jobs:
     steps:
       - name: Download source archive
         shell: bash
+        working-directory: ${{ github.workspace }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
