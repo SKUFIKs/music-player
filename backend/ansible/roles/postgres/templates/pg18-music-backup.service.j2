@@ -1,0 +1,10 @@
+[Unit]
+Description=PostgreSQL 18 music physical base backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pg18-music-backup
+Nice=10
+IOSchedulingClass=idle

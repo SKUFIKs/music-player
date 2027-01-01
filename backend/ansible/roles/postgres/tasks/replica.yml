@@ -1,0 +1,241 @@
+---
+- name: Create replica project and certs directories
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ new_user }}"
+    group: "{{ new_group }}"
+    mode: '0755'
+  loop:
+    - "{{ pg_replica_project_dir }}"
+    - "{{ pg_replica_certs_dir }}"
+
+- name: Create replica backup directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ pg_backup_dir }}"
+    state: directory
+    owner: "{{ pg_uid }}"
+    group: "{{ pg_gid }}"
+    mode: '0700'
+
+- name: Read CA certificate directly from Primary
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ pg_certs_dir }}/ca.crt"
+  delegate_to: "{{ pg_primary_host }}"
+  register: pg_ca_cert_from_primary
+
+- name: Deploy CA certificate to Replica
+  become: true
+  ansible.builtin.copy:
+    content: "{{ pg_ca_cert_from_primary.content | b64decode }}"
+    dest: "{{ pg_replica_certs_dir }}/ca.crt"
+    owner: "{{ pg_uid }}"
+    group: "{{ pg_gid }}"
+    mode: '0644'
+  register: pg_replica_ca_cert
+
+- name: Generate replica private key
+  community.crypto.openssl_privatekey:
+    path: "{{ pg_replica_certs_dir }}/server.key"
+    type: "{{ pg_ssl_key_type }}"
+    owner: "{{ pg_uid }}"
+    group: "{{ pg_gid }}"
+    mode: '0600'
+  register: pg_replica_privatekey
+
+- name: Generate replica CSR in memory
+  community.crypto.openssl_csr_pipe:
+    privatekey_path: "{{ pg_replica_certs_dir }}/server.key"
+    common_name: "{{ pg_replica_ip }}"
+    subject_alt_name:
+      - "IP:{{ pg_replica_ip }}"
+    extended_key_usage:
+      - serverAuth
+  register: replica_csr
+
+- name: Sign replica certificate with Primary CA
+  community.crypto.x509_certificate:
+    path: "{{ pg_certs_dir }}/replica-{{ inventory_hostname }}.crt"
+    csr_content: "{{ replica_csr.csr }}"
+    provider: ownca
+    ownca_path: "{{ pg_certs_dir }}/ca.crt"
+    ownca_privatekey_path: "{{ pg_certs_dir }}/ca.key"
+    ownca_not_after: "{{ pg_ssl_cert_days }}"
+    force: "{{ hostvars[pg_primary_host]['pg_ca_changed'] | default(false) }}"
+    owner: "{{ pg_uid }}"
+    group: "{{ pg_gid }}"
+    mode: '0644'
+  delegate_to: "{{ pg_primary_host }}"
+  become: true
+
+- name: Read signed replica certificate
+  ansible.builtin.slurp:
+    src: "{{ pg_certs_dir }}/replica-{{ inventory_hostname }}.crt"
+  delegate_to: "{{ pg_primary_host }}"
+  become: true
+  register: replica_server_cert_raw
+
+- name: Deploy replica server certificate
+  become: true
+  ansible.builtin.copy:
+    content: "{{ replica_server_cert_raw.content | b64decode }}"
+    dest: "{{ pg_replica_certs_dir }}/server.crt"
+    owner: "{{ pg_uid }}"
+    group: "{{ pg_gid }}"
+    mode: '0644'
+  register: pg_replica_server_cert
+
+- name: Check whether replica certificate files changed
+  ansible.builtin.set_fact:
+    pg_replica_certs_changed: >-
+      {{
+        (pg_replica_ca_cert.changed | default(false)) or
+        (pg_replica_privatekey.changed | default(false)) or
+        (pg_replica_server_cert.changed | default(false))
+      }}
+
+- name: Deploy replica docker compose file
+  become: true
+  ansible.builtin.template:
+    src: compose-replica.yml.j2
+    dest: "{{ pg_replica_project_dir }}/compose.yml"
+    owner: "{{ new_user }}"
+    group: "{{ new_group }}"
+    mode: '0640'
+  no_log: true
+
+- name: Check if replica data directory is already initialized
+  become: true
+  become_user: "{{ new_user }}"
+  ansible.builtin.command:
+    cmd: >-
+      docker compose run --rm --no-deps --entrypoint bash db -c
+      'test -f "$PGDATA/PG_VERSION" && test -f "$PGDATA/standby.signal"'
+    chdir: "{{ pg_replica_project_dir }}"
+  register: pg_replica_initialized
+  failed_when: false
+  changed_when: false
+
+- name: Clone Primary via pg_basebackup over SSL
+  become: true
+  become_user: "{{ new_user }}"
+  ansible.builtin.command:
+    cmd: >-
+      docker compose run --rm --no-deps
+      -e PGPASSWORD
+      --entrypoint bash db -c
+      'mkdir -p "$PGDATA" &&
+      rm -rf "${PGDATA:?}"/* &&
+      chown -R postgres:postgres /var/lib/postgresql &&
+      chmod 700 "$PGDATA" &&
+      gosu postgres pg_basebackup
+      -d "host={{ pg_primary_connect_ip }} port={{ pg_port }} user={{ pg_repl_user }} sslmode=verify-full sslrootcert=/etc/postgresql/certs/ca.crt channel_binding=require"
+      -D "$PGDATA" -Fp -Xs -P -R -C -S {{ pg_repl_slot }}'
+    chdir: "{{ pg_replica_project_dir }}"
+  environment:
+    PGPASSWORD: "{{ pg_repl_password }}"
+  when: pg_replica_initialized.rc != 0
+  no_log: false
+
+- name: Start PostgreSQL 18 replica container
+  become: true
+  become_user: "{{ new_user }}"
+  ansible.builtin.command:
+    cmd: >-
+      docker compose up -d
+      {{ '--force-recreate' if (pg_replica_certs_changed | default(false)) else '' }}
+    chdir: "{{ pg_replica_project_dir }}"
+  register: replica_compose_up
+  changed_when: >-
+    'Started' in replica_compose_up.stderr or
+    'Created' in replica_compose_up.stderr or
+    'Recreated' in replica_compose_up.stderr
+
+- name: Wait for PostgreSQL replica to become ready
+  become: true
+  become_user: "{{ new_user }}"
+  ansible.builtin.command:
+    cmd: "docker exec {{ pg_replica_container_name }} pg_isready -U {{ pg_admin_user }} -d {{ pg_db_name }}"
+  register: pg_replica_ready
+  until: pg_replica_ready.rc == 0
+  retries: 15
+  delay: 2
+  changed_when: false
+
+- name: Align shared_buffers in Replica postgresql.conf
+  ansible.builtin.include_tasks: align-shared-buffers.yml
+  vars:
+    pg_target_container_name: "{{ pg_replica_container_name }}"
+
+- name: Enforce channel binding for replication connection
+  become: true
+  become_user: "{{ new_user }}"
+  ansible.builtin.shell: |
+    docker exec {{ pg_replica_container_name }} bash -c '
+      if grep -q "channel_binding=prefer" "$PGDATA/postgresql.auto.conf"; then
+        sed -i "s/channel_binding=prefer/channel_binding=require/g" "$PGDATA/postgresql.auto.conf"
+        psql -U {{ pg_admin_user }} -d {{ pg_db_name }} -Atc "select pg_reload_conf();" >/dev/null
+        echo CHANGED
+      fi
+    '
+  register: pg_replica_channel_binding
+  changed_when: "'CHANGED' in pg_replica_channel_binding.stdout"
+
+- name: Deploy replica backup script
+  become: true
+  ansible.builtin.template:
+    src: pg18-music-backup.sh.j2
+    dest: /usr/local/sbin/pg18-music-backup
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Deploy replica backup service
+  become: true
+  ansible.builtin.template:
+    src: pg18-music-backup.service.j2
+    dest: /etc/systemd/system/pg18-music-backup.service
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Deploy replica backup timer
+  become: true
+  ansible.builtin.template:
+    src: pg18-music-backup.timer.j2
+    dest: /etc/systemd/system/pg18-music-backup.timer
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Enable replica backup timer
+  become: true
+  ansible.builtin.systemd:
+    name: pg18-music-backup.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Export Replica PostgreSQL metrics
+  ansible.builtin.include_tasks: metrics.yml
+  vars:
+    pg_metrics_component: replica
+    pg_target_container_name: "{{ pg_replica_container_name }}"
+
+- name: Find existing replica backups
+  become: true
+  ansible.builtin.find:
+    paths: "{{ pg_backup_dir }}"
+    patterns: "base-*"
+    file_type: directory
+  register: pg_existing_backups
+
+- name: Create initial physical backup on Replica host
+  become: true
+  ansible.builtin.command:
+    cmd: /usr/local/sbin/pg18-music-backup
+  when: pg_existing_backups.matched == 0
+  changed_when: true

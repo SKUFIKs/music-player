@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+out="/opt/monitoring/node_exporter/textfile/pg18_music_replica.prom"
+tmp="$(mktemp "${out}.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+now="$(date +%s)"
+scrape_success=0
+
+sql="SELECT pg_is_in_recovery()::int, CASE WHEN EXISTS (SELECT 1 FROM pg_stat_wal_receiver WHERE status = 'streaming') THEN 1 ELSE 0 END, COALESCE(GREATEST(COALESCE(pg_wal_lsn_diff(pg_last_wal_receive_lsn(), pg_last_wal_replay_lsn()), 0::bigint), 0::bigint), 0::bigint);"
+
+if values="$(docker exec {{ pg_target_container_name }} psql -U {{ pg_admin_user }} -d {{ pg_db_name }} -At -F '|' -c "$sql" 2>/dev/null)"; then
+    IFS='|' read -r in_recovery streaming replay_delay <<< "$values"
+    scrape_success=1
+else
+    in_recovery=0
+    streaming=0
+    replay_delay=0
+fi
+
+cat > "$tmp" <<EOF
+# HELP pg18_music_metrics_timestamp_seconds Unix timestamp of the last metrics collection.
+# TYPE pg18_music_metrics_timestamp_seconds gauge
+pg18_music_metrics_timestamp_seconds{component="replica"} ${now}
+# HELP pg18_music_replica_up Whether the replica PostgreSQL metrics query succeeded.
+# TYPE pg18_music_replica_up gauge
+pg18_music_replica_up ${scrape_success}
+# HELP pg18_music_replica_in_recovery Whether the replica is in recovery.
+# TYPE pg18_music_replica_in_recovery gauge
+pg18_music_replica_in_recovery ${in_recovery}
+# HELP pg18_music_replica_streaming Whether the WAL receiver is streaming.
+# TYPE pg18_music_replica_streaming gauge
+pg18_music_replica_streaming ${streaming}
+# HELP pg18_music_replica_replay_delay_bytes Replication replay delay in bytes.
+# TYPE pg18_music_replica_replay_delay_bytes gauge
+pg18_music_replica_replay_delay_bytes ${replay_delay}
+EOF
+
+chmod 0644 "$tmp"
+mv -f "$tmp" "$out"
+trap - EXIT
+
+test "$scrape_success" -eq 1

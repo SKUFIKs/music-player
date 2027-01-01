@@ -1,0 +1,171 @@
+---
+- name: Create project and init directories
+  become: true
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ new_user }}"
+    group: "{{ new_group }}"
+    mode: '0755'
+  loop:
+    - "{{ pg_project_dir }}"
+    - "{{ pg_init_dir }}"
+
+- name: Create WAL archive directory
+  become: true
+  ansible.builtin.file:
+    path: "{{ pg_wal_archive_dir }}"
+    state: directory
+    owner: "{{ pg_uid }}"
+    group: "{{ pg_gid }}"
+    mode: '0700'
+
+- name: Generate SSL CA and server certificate
+  ansible.builtin.include_tasks: certs.yml
+
+- name: Deploy replication init script
+  become: true
+  ansible.builtin.template:
+    src: 01-replication.sh.j2
+    dest: "{{ pg_init_dir }}/01-replication.sh"
+    owner: "{{ pg_uid }}"
+    group: "{{ pg_gid }}"
+    mode: '0700'
+  no_log: true
+
+- name: Deploy docker compose file
+  become: true
+  ansible.builtin.template:
+    src: compose.yml.j2
+    dest: "{{ pg_project_dir }}/compose.yml"
+    owner: "{{ new_user }}"
+    group: "{{ new_group }}"
+    mode: '0640'
+  no_log: true
+
+- name: Configure UFW rule for PostgreSQL
+  ansible.builtin.include_tasks: ufw.yml
+
+- name: Start PostgreSQL 18 primary container
+  become: true
+  become_user: "{{ new_user }}"
+  ansible.builtin.command:
+    cmd: >-
+      docker compose up -d
+      {{ '--force-recreate' if (pg_ssl_certs_changed | default(false)) else '' }}
+    chdir: "{{ pg_project_dir }}"
+  register: compose_up
+  changed_when: >-
+    'Started' in compose_up.stderr or
+    'Created' in compose_up.stderr or
+    'Recreated' in compose_up.stderr
+
+- name: Wait for PostgreSQL to become ready
+  become: true
+  become_user: "{{ new_user }}"
+  ansible.builtin.command:
+    cmd: "docker exec {{ pg_container_name }} pg_isready -U {{ pg_admin_user }} -d {{ pg_db_name }}"
+  register: pg_ready
+  until: pg_ready.rc == 0
+  retries: 15
+  delay: 2
+  changed_when: false
+
+- name: Align shared_buffers in Primary postgresql.conf
+  ansible.builtin.include_tasks: align-shared-buffers.yml
+  vars:
+    pg_target_container_name: "{{ pg_container_name }}"
+
+- name: Ensure replication role exists on Primary
+  become: true
+  become_user: "{{ new_user }}"
+  ansible.builtin.shell: |
+    docker exec -i {{ pg_container_name }} psql -v ON_ERROR_STOP=1 -U {{ pg_admin_user }} -d {{ pg_db_name }} <<'EOF'
+    DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{{ pg_repl_user }}') THEN
+        CREATE ROLE "{{ pg_repl_user }}" WITH REPLICATION LOGIN PASSWORD '{{ pg_repl_password | replace("'", "''") }}';
+      ELSE
+        ALTER ROLE "{{ pg_repl_user }}" WITH REPLICATION LOGIN PASSWORD '{{ pg_repl_password | replace("'", "''") }}';
+      END IF;
+    END
+    $$;
+    EOF
+  no_log: true
+  changed_when: false
+
+- name: Ensure hostssl replication rule exists in pg_hba.conf
+  become: true
+  become_user: "{{ new_user }}"
+  ansible.builtin.shell: |
+    RULE="hostssl replication {{ pg_repl_user }} {{ pg_replica_ip }}/32 scram-sha-256"
+    docker exec {{ pg_container_name }} bash -c "
+      if ! grep -Fqx \"$RULE\" \"\$PGDATA/pg_hba.conf\"; then
+        echo \"$RULE\" >> \"\$PGDATA/pg_hba.conf\"
+        psql -v ON_ERROR_STOP=1 -U {{ pg_admin_user }} -d {{ pg_db_name }} -c 'SELECT pg_reload_conf();' >/dev/null
+        echo CHANGED
+      fi
+    "
+  register: pg_hba_update
+  changed_when: "'CHANGED' in pg_hba_update.stdout"
+
+- name: Ensure TLS is required for TCP client connections in pg_hba.conf
+  become: true
+  become_user: "{{ new_user }}"
+  ansible.builtin.shell: |
+    RULE="hostssl all all all scram-sha-256"
+    docker exec {{ pg_container_name }} bash -c "
+      changed=0
+      if grep -qE '^host[[:space:]]+all[[:space:]]+all[[:space:]]+all[[:space:]]+scram-sha-256$' \"\$PGDATA/pg_hba.conf\"; then
+        sed -i -E '/^host[[:space:]]+all[[:space:]]+all[[:space:]]+all[[:space:]]+scram-sha-256$/d' \"\$PGDATA/pg_hba.conf\"
+        changed=1
+      fi
+      if ! grep -Fqx \"$RULE\" \"\$PGDATA/pg_hba.conf\"; then
+        echo \"$RULE\" >> \"\$PGDATA/pg_hba.conf\"
+        changed=1
+      fi
+      if [ \"\$changed\" = 1 ]; then
+        psql -v ON_ERROR_STOP=1 -U {{ pg_admin_user }} -d {{ pg_db_name }} -c 'SELECT pg_reload_conf();' >/dev/null
+        echo CHANGED
+      fi
+    "
+  register: pg_hba_tls_update
+  changed_when: "'CHANGED' in pg_hba_tls_update.stdout"
+
+- name: Read CA certificate for Replica deployment
+  become: true
+  ansible.builtin.slurp:
+    src: "{{ pg_certs_dir }}/ca.crt"
+  register: pg_ca_cert_raw
+
+- name: Deploy WAL archive retention service
+  become: true
+  ansible.builtin.template:
+    src: pg18-music-wal-prune.service.j2
+    dest: /etc/systemd/system/pg18-music-wal-prune.service
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Deploy WAL archive retention timer
+  become: true
+  ansible.builtin.template:
+    src: pg18-music-wal-prune.timer.j2
+    dest: /etc/systemd/system/pg18-music-wal-prune.timer
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Enable WAL archive retention timer
+  become: true
+  ansible.builtin.systemd:
+    name: pg18-music-wal-prune.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Export Primary PostgreSQL metrics
+  ansible.builtin.include_tasks: metrics.yml
+  vars:
+    pg_metrics_component: primary
+    pg_target_container_name: "{{ pg_container_name }}"

@@ -1,0 +1,31 @@
+CREATE TABLE pending_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    track_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    listen_percent INTEGER NOT NULL,
+    occurred_at TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    recommendation_id TEXT
+);
+
+insertEvent:
+INSERT INTO pending_events(track_id, event_type, listen_percent, occurred_at, created_at, recommendation_id)
+VALUES (?, ?, ?, ?, ?, ?);
+
+selectBatch:
+SELECT * FROM pending_events ORDER BY id ASC LIMIT ?;
+
+selectAll:
+SELECT * FROM pending_events ORDER BY id ASC;
+
+deleteByIds:
+DELETE FROM pending_events WHERE id IN ?;
+
+deleteById:
+DELETE FROM pending_events WHERE id = ?;
+
+deleteAll:
+DELETE FROM pending_events;
+
+countEvents:
+SELECT COUNT(*) FROM pending_events;

@@ -1,0 +1,8 @@
+# postgres_user:
+# postgres_password:
+# db_name:
+# domain_name:
+
+pg_manage_ufw: true
+pg_restrict_docker_ufw: true
+pg_ext_iface: "{{ ansible_facts['default_ipv4']['interface'] }}"

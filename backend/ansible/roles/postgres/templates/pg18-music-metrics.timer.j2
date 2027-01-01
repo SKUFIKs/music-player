@@ -1,0 +1,11 @@
+[Unit]
+Description=Collect PostgreSQL 18 music {{ pg_metrics_component }} metrics
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=pg18-music-{{ pg_metrics_component }}-metrics.service
+
+[Install]
+WantedBy=timers.target

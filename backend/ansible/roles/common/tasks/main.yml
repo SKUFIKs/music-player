@@ -1,0 +1,22 @@
+---
+- name: Installing packages
+  ansible.builtin.apt:
+    name: "{{ item }}"
+    state: present
+    update_cache: yes
+    cache_valid_time: 3600
+
+- name: Add new group
+  ansible.builtin.group:
+    name: "{{ new_group }}"
+    state: present
+
+- name: Add new user
+  ansible.builtin.user:
+    name: "{{ new_user }}"
+    groups:
+      - "{{ new_group }}"
+    append: true
+    shell: /bin/bash
+    create_home: yes
+    state: present

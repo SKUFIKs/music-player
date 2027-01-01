@@ -1,0 +1,8 @@
+#!/bin/bash
+set -e
+
+psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
+    CREATE ROLE {{ pg_repl_user }} WITH REPLICATION LOGIN PASSWORD '{{ pg_repl_password }}';
+EOSQL
+
+echo "hostssl replication {{ pg_repl_user }} {{ pg_replica_ip }}/32 scram-sha-256" >> "$PGDATA/pg_hba.conf"

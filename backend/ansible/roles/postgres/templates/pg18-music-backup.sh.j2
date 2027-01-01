@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+backup_root="{{ pg_backup_dir }}"
+container_root="/var/lib/postgresql/backups"
+keep="{{ pg_backup_retention_count }}"
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+
+target_host="${backup_root}/base-${stamp}"
+tmp_host="${backup_root}/.base-${stamp}.partial"
+target_container="${container_root}/base-${stamp}"
+tmp_container="${container_root}/.base-${stamp}.partial"
+
+cleanup() {
+    if [ -d "$tmp_host" ]; then
+        rm -rf -- "$tmp_host"
+    fi
+}
+trap cleanup EXIT
+
+docker exec -i -u postgres {{ pg_replica_container_name }} bash -eu -o pipefail -s -- "$target_container" "$tmp_container" <<'CONTAINER_SCRIPT'
+target="$1"
+tmp="$2"
+pgdata="${PGDATA:-/var/lib/postgresql/18/docker}"
+auto_conf="${pgdata}/postgresql.auto.conf"
+
+password="$(sed -n 's/.*password=\([^[:space:]]*\).*/\1/p' "$auto_conf" | head -n 1)"
+if [ -z "$password" ]; then
+    echo "Replication password was not found in primary_conninfo" >&2
+    exit 1
+fi
+
+rm -rf -- "$tmp"
+PGPASSWORD="$password" pg_basebackup \
+    -d "host={{ pg_primary_connect_ip }} port={{ pg_port }} user={{ pg_repl_user }} sslmode=verify-full sslrootcert=/etc/postgresql/certs/ca.crt channel_binding=require" \
+    -D "$tmp" -Fp -Xs
+mv -- "$tmp" "$target"
+CONTAINER_SCRIPT
+
+mapfile -t backups < <(find "$backup_root" -mindepth 1 -maxdepth 1 -type d -name 'base-*' -printf '%f\n' | sort -r)
+backup_count=0
+for _ in "${backups[@]}"; do
+    backup_count=$((backup_count + 1))
+done
+if [ "$backup_count" -gt "$keep" ]; then
+    for old in "${backups[@]:$keep}"; do
+        case "$old" in
+            base-*) rm -rf -- "${backup_root}/${old}" ;;
+        esac
+    done
+fi

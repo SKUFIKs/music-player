@@ -1,0 +1,50 @@
+---
+- name: Ensure node_exporter textfile directory exists
+  become: true
+  ansible.builtin.file:
+    path: /opt/monitoring/node_exporter/textfile
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Deploy PostgreSQL metrics exporter script
+  become: true
+  ansible.builtin.template:
+    src: "pg18-music-{{ pg_metrics_component }}-metrics.sh.j2"
+    dest: "/usr/local/sbin/pg18-music-{{ pg_metrics_component }}-metrics"
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Deploy PostgreSQL metrics exporter service
+  become: true
+  ansible.builtin.template:
+    src: pg18-music-metrics.service.j2
+    dest: "/etc/systemd/system/pg18-music-{{ pg_metrics_component }}-metrics.service"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Deploy PostgreSQL metrics exporter timer
+  become: true
+  ansible.builtin.template:
+    src: pg18-music-metrics.timer.j2
+    dest: "/etc/systemd/system/pg18-music-{{ pg_metrics_component }}-metrics.timer"
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Enable PostgreSQL metrics exporter timer
+  become: true
+  ansible.builtin.systemd:
+    name: "pg18-music-{{ pg_metrics_component }}-metrics.timer"
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Collect initial PostgreSQL metrics
+  become: true
+  ansible.builtin.command:
+    cmd: "/usr/local/sbin/pg18-music-{{ pg_metrics_component }}-metrics"
+  changed_when: false

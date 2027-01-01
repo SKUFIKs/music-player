@@ -1,0 +1,21 @@
+---
+- name: Configure server
+  hosts: all
+  become: true
+  tags: [always]
+  roles:
+    - common
+
+- name: Install and configure Docker
+  hosts: all
+  become: true
+  tags: [docker]
+  roles:
+    - docker
+
+- name: Install and configure Postgre
+  hosts: all
+  become: true
+  tags: [postgres]
+  roles:
+    - postgres

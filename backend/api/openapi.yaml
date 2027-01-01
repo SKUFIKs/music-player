@@ -1,0 +1,2523 @@
+openapi: 3.1.0
+info:
+  title: Music Player Backend API
+  version: 1.0.0
+  description: >-
+    HTTP API бэкенда музыкального плеера. Предоставляет healthchecks,
+    регистрацию по инвайтам, JWT-аутентификацию с ротацией refresh-токенов,
+    синхронизацию метаданных треков, реакции и пакетную загрузку событий
+    прослушивания. Сервис хранит только метаданные треков и стабильные
+    идентификаторы источников (provider + external_id); временные ссылки на
+    аудиопотоки не принимаются и не сохраняются. Этап 3 добавляет рекомендации,
+    атрибуцию показов, плейлисты и синхронизированные тексты песен.
+servers:
+  - url: http://localhost:8080
+    description: Локальный API
+tags:
+  - name: Health
+    description: Проверки доступности сервиса
+  - name: Auth
+    description: Регистрация, вход и обновление токенов
+  - name: Invites
+    description: Управление инвайт-кодами
+  - name: Admin
+    description: Администрирование — мониторинг прослушиваний и приглашения
+  - name: Tracks
+    description: Каталог треков и реакции пользователей
+  - name: Events
+    description: События прослушивания
+  - name: Library
+    description: Личная библиотека пользователя (лайкнутые треки)
+  - name: Recommendations
+    description: «Моя волна», обратная связь и статистика рекомендаций
+  - name: Playlists
+    description: Личные и совместные плейлисты
+  - name: Lyrics
+    description: Синхронизированные тексты песен
+  - name: Search
+    description: Поиск треков в YouTube Music через бэкенд
+  - name: Stream
+    description: Потоковый релей аудио с поддержкой Range
+  - name: Covers
+    description: Проксирование обложек с белым списком хостов
+paths:
+  /health/live:
+    get:
+      tags:
+        - Health
+      operationId: getHealthLive
+      summary: Проверка жизни процесса
+      description: Возвращает 200, пока HTTP-процесс запущен. Не обращается к БД.
+      security: []
+      responses:
+        '200':
+          description: Процесс запущен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthOK'
+              example:
+                status: ok
+  /health/ready:
+    get:
+      tags:
+        - Health
+      operationId: getHealthReady
+      summary: Проверка готовности сервиса
+      description: >-
+        Проверяет доступность PostgreSQL через Ping с таймаутом 1 секунда.
+        Учитывает контекст входящего запроса.
+      security: []
+      responses:
+        '200':
+          description: База данных доступна.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthOK'
+              example:
+                status: ok
+        '503':
+          description: База данных недоступна или проверка не уложилась в таймаут.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthUnavailable'
+              example:
+                status: unavailable
+  /api/v1/auth/register:
+    post:
+      tags:
+        - Auth
+      operationId: register
+      summary: Регистрация по инвайт-коду
+      description: >-
+        Создаёт пользователя по одноразовому инвайту и возвращает сессию.
+        Первый зарегистрированный пользователь получает роль admin.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              username: alex
+              password: secret-password
+              invite_code: INV-123
+              device_name: Pixel 8
+      responses:
+        '201':
+          description: Пользователь создан, выпущены access и refresh токены.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSession'
+              example:
+                user:
+                  id: 01937b6e-4b6c-7abc-8def-0123456789ab
+                  username: alex
+                  role: admin
+                access_token: eyJhbGciOiJIUzI1NiJ9.example.signature
+                refresh_token: opaque-refresh-token
+        '400':
+          description: >-
+            `VALIDATION_ERROR` — некорректный JSON, неизвестные поля или пустые
+            обязательные поля; `INVALID_INVITE` — инвайт не найден или истёк.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INVALID_INVITE
+                  message: Invite code is invalid or expired
+        '409':
+          description: >-
+            `USERNAME_TAKEN` — имя пользователя уже занято;
+            `INVITE_ALREADY_USED` — инвайт уже был использован.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: USERNAME_TAKEN
+                  message: Username is already taken
+        '500':
+          description: Внутренняя ошибка сервера (`INTERNAL_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Internal server error
+  /api/v1/auth/login:
+    post:
+      tags:
+        - Auth
+      operationId: login
+      summary: Вход по имени пользователя и паролю
+      description: Проверяет учётные данные и создаёт новую сессию устройства.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              username: alex
+              password: secret-password
+              device_name: Pixel 8
+      responses:
+        '200':
+          description: Аутентификация успешна, выпущены access и refresh токены.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSession'
+              example:
+                user:
+                  id: 01937b6e-4b6c-7abc-8def-0123456789ab
+                  username: alex
+                  role: user
+                access_token: eyJhbGciOiJIUzI1NiJ9.example.signature
+                refresh_token: opaque-refresh-token
+        '400':
+          description: >-
+            `VALIDATION_ERROR` — некорректный JSON, неизвестные поля или пустые
+            username/password.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: 'validation failed: username is required'
+        '401':
+          description: Неверное имя пользователя или пароль (`INVALID_CREDENTIALS`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INVALID_CREDENTIALS
+                  message: Invalid username or password
+        '500':
+          description: Внутренняя ошибка сервера (`INTERNAL_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Internal server error
+  /api/v1/auth/refresh:
+    post:
+      tags:
+        - Auth
+      operationId: refreshTokens
+      summary: Ротация refresh-токена
+      description: >-
+        Проверяет действующий refresh-токен, отзывает его и выпускает новую пару
+        access/refresh токенов.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            example:
+              refresh_token: opaque-refresh-token
+      responses:
+        '200':
+          description: Выпущена новая пара токенов.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+              example:
+                access_token: eyJhbGciOiJIUzI1NiJ9.new.example.signature
+                refresh_token: new-opaque-refresh-token
+        '400':
+          description: >-
+            `VALIDATION_ERROR` — некорректный JSON или неизвестные поля.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: 'validation failed: invalid JSON body'
+        '401':
+          description: >-
+            Refresh-токен отсутствует, отозван, просрочен или неизвестен
+            (`INVALID_REFRESH_TOKEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INVALID_REFRESH_TOKEN
+                  message: Refresh token is invalid or expired
+        '500':
+          description: Внутренняя ошибка сервера (`INTERNAL_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Internal server error
+  /api/v1/invites:
+    post:
+      tags:
+        - Invites
+      operationId: createInvite
+      summary: Создать инвайт-код
+      description: Доступно только пользователю с ролью admin.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInviteRequest'
+            example:
+              expires_in_hours: 72
+      responses:
+        '201':
+          description: Инвайт-код создан.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InviteResponse'
+              example:
+                code: INV-ABC123
+                expires_at: '2026-12-28T12:00:00Z'
+        '400':
+          description: >-
+            `VALIDATION_ERROR` — некорректный JSON, отсутствует или не входит в
+            диапазон 1..2562047 `expires_in_hours`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: 'validation failed: expires_in_hours must be between 1 and 2562047'
+        '401':
+          description: >-
+            Отсутствует или некорректен Bearer access-токен (`UNAUTHORIZED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Unauthorized
+        '403':
+          description: Недостаточно прав, требуется роль admin (`FORBIDDEN`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: FORBIDDEN
+                  message: Forbidden
+        '500':
+          description: Внутренняя ошибка сервера (`INTERNAL_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Internal server error
+  /api/v1/tracks/resolve-sync:
+    post:
+      tags:
+        - Tracks
+      operationId: resolveTrackSync
+      summary: Синхронизировать метаданные трека
+      description: >-
+        Идемпотентно сопоставляет трек по паре (provider, external_id) и
+        возвращает канонический track_id. Принимаются только метаданные; ссылки
+        на аудиопотоки не передаются.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrackResolveRequest'
+            example:
+              provider: yt_music
+              external_id: dQw4w9WgXcQ
+              artist: Rick Astley
+              title: Never Gonna Give You Up
+              album: Whenever You Need Somebody
+              duration_sec: 213
+              cover_url: https://cdn.example.com/covers/never-gonna-give-you-up.jpg
+      responses:
+        '200':
+          description: Трек найден или создан; возвращён канонический идентификатор.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrackResolveResponse'
+              example:
+                track_id: 01937b6e-4b6c-7abc-8def-0123456789ab
+                created: true
+        '400':
+          description: >-
+            `VALIDATION_ERROR` — некорректный JSON, неизвестные поля, provider не
+            из yt_music/soundcloud, пустые обязательные поля или duration_sec <= 0.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: 'validation failed: duration_sec must be positive'
+        '401':
+          description: >-
+            Отсутствует или некорректен Bearer access-токен (`UNAUTHORIZED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Unauthorized
+        '500':
+          description: Внутренняя ошибка сервера (`INTERNAL_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Internal server error
+  /api/v1/tracks/{id}/reaction:
+    put:
+      tags:
+        - Tracks
+      operationId: setTrackReaction
+      summary: Установить или снять реакцию на трек
+      description: >-
+        Значение 1 — лайк, -1 — дизлайк, 0 — удалить реакцию пользователя.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Канонический UUID трека (не nil UUID).
+          schema:
+            type: string
+            format: uuid
+          example: 01937b6e-4b6c-7abc-8def-0123456789ab
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReactionRequest'
+            example:
+              reaction: 1
+      responses:
+        '204':
+          description: Реакция сохранена или удалена; тело ответа отсутствует.
+        '400':
+          description: >-
+            `VALIDATION_ERROR` — id не является UUID, тело некорректно, поле
+            reaction отсутствует или не равно -1, 0 либо 1.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: 'validation failed: reaction must be -1, 0 or 1'
+        '401':
+          description: >-
+            Отсутствует или некорректен Bearer access-токен (`UNAUTHORIZED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Unauthorized
+        '404':
+          description: Трек с указанным id не найден (`TRACK_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: TRACK_NOT_FOUND
+                  message: Track not found
+        '500':
+          description: Внутренняя ошибка сервера (`INTERNAL_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Internal server error
+  /api/v1/events:
+    post:
+      tags:
+        - Events
+      operationId: ingestListeningEvents
+      summary: Загрузить пакет событий прослушивания
+      description: >-
+        Принимает непустой батч событий (поддержка офлайн-буфера клиента).
+        События и метрики применяются только после успешной записи всего батча.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EventsRequest'
+            example:
+              events:
+                - track_id: 01937b6e-4b6c-7abc-8def-0123456789ab
+                  event_type: play_complete
+                  listen_percent: 95
+                  occurred_at: '2026-12-25T10:00:00Z'
+      responses:
+        '202':
+          description: Батч принят и сохранён.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventsIngestedResponse'
+              example:
+                ingested: 1
+        '400':
+          description: >-
+            `VALIDATION_ERROR` — некорректный JSON, пустой events, ошибка любого
+            элемента (track_id, event_type, listen_percent, occurred_at не RFC3339)
+            или неизвестные поля.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: 'validation failed: events[0].occurred_at must be RFC3339'
+        '401':
+          description: >-
+            Отсутствует или некорректен Bearer access-токен (`UNAUTHORIZED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Unauthorized
+        '404':
+          description: >-
+            Хотя бы один трек из батча не найден (`TRACK_NOT_FOUND`); транзакция
+            полностью откатывается, ни одно событие не сохраняется.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: TRACK_NOT_FOUND
+                  message: Track not found
+        '500':
+          description: Внутренняя ошибка сервера (`INTERNAL_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Internal server error
+  /api/v1/me:
+    get:
+      tags:
+        - Auth
+      operationId: getCurrentUser
+      summary: Профиль текущего пользователя
+      description: >-
+        Возвращает профиль пользователя, которому принадлежит предъявленный
+        Bearer access-токен. Если пользователь был удалён после выпуска токена,
+        возвращается 401 UNAUTHORIZED.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Профиль текущего пользователя.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+              example:
+                id: 01937b6e-4b6c-7abc-8def-0123456789ab
+                username: alex
+                role: admin
+                created_at: '2026-12-26T10:00:00Z'
+        '401':
+          description: >-
+            Bearer access-токен отсутствует, некорректен, просрочен или
+            пользователь из токена больше не существует (`UNAUTHORIZED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Unauthorized
+        '500':
+          description: Внутренняя ошибка сервера (`INTERNAL_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Internal server error
+  /api/v1/library/likes:
+    get:
+      tags:
+        - Library
+      operationId: listLikedTracks
+      summary: Список лайкнутых треков
+      description: >-
+        Возвращает треки с reaction = 1 текущего пользователя, отсортированные
+        по updated_at DESC (при равенстве — по track_id DESC), вместе со всеми
+        привязанными track_sources в стабильном порядке (provider, external_id).
+        Временные ссылки на аудиопотоки не возвращаются.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Размер страницы (1..100). По умолчанию 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          description: Смещение от начала списка (>= 0). По умолчанию 0.
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Страница лайкнутых треков.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LibraryLikesResponse'
+              example:
+                items:
+                  - track_id: 01937b6e-4b6c-7abc-8def-0123456789ab
+                    artist: Rick Astley
+                    title: Never Gonna Give You Up
+                    album: Whenever You Need Somebody
+                    duration_sec: 213
+                    cover_url: https://cdn.example.com/covers/rick.jpg
+                    liked_at: '2026-12-26T10:05:00Z'
+                    sources:
+                      - provider: yt_music
+                        external_id: dQw4w9WgXcQ
+                total: 1
+                limit: 50
+                offset: 0
+        '400':
+          description: >-
+            `VALIDATION_ERROR` — limit или offset не являются целыми числами,
+            limit вне диапазона 1..100 или offset < 0.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: VALIDATION_ERROR
+                  message: 'validation failed: limit must be between 1 and 100'
+        '401':
+          description: >-
+            Bearer access-токен отсутствует, некорректен или просрочен
+            (`UNAUTHORIZED`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: UNAUTHORIZED
+                  message: Unauthorized
+        '500':
+          description: Внутренняя ошибка сервера (`INTERNAL_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: Internal server error
+  /api/v1/recommendations/wave:
+    get:
+      tags: [Recommendations]
+      operationId: getRecommendationWave
+      summary: Получить пачку «Моей волны»
+      description: Каждый выданный элемент сразу сохраняется как impression.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 20
+      responses:
+        '200':
+          description: Пачка рекомендаций.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationWaveResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/tracks/{id}/related:
+    post:
+      tags: [Recommendations]
+      operationId: ingestRelatedTracks
+      summary: Принять похожие треки от клиента
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TrackIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RelatedTracksRequest'
+      responses:
+        '202':
+          description: Связи графа приняты.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RelatedTracksIngestedResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/TrackNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/recommendations/stats:
+    get:
+      tags: [Recommendations]
+      operationId: getRecommendationStats
+      summary: Статистика качества рекомендаций
+      description: Доступно только роли admin.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: days
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 365
+            default: 7
+      responses:
+        '200':
+          description: Статистика по bucket/provider.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecommendationStatsResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/overview:
+    get:
+      tags: [Admin]
+      operationId: getAdminOverview
+      summary: Сводка прослушиваний для админки
+      description: >-
+        Возвращает агрегированную статистику прослушиваний за указанное число
+        календарных UTC-дней, включая сегодня. Доступно только роли admin.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: days
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 365
+            default: 30
+          description: Количество календарных UTC-дней, включая сегодня (1..365).
+      responses:
+        '200':
+          description: Сводка, дневная разбивка, типы событий и топ треков.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOverviewResponse'
+              example:
+                generated_at: '2026-12-25T12:00:00Z'
+                period:
+                  days: 30
+                  from: '2026-11-26T00:00:00Z'
+                  to: '2026-12-25T12:00:00Z'
+                summary:
+                  total_users: 10
+                  new_users: 3
+                  active_listeners: 4
+                  total_events: 20
+                  play_complete: 9
+                  skips: 6
+                  repeats: 2
+                  likes: 2
+                  dislikes: 1
+                  completion_rate: 0.6
+                  skip_rate: 0.4
+                  listening_minutes: 42.5
+                  total_tracks: 100
+                  total_playlists: 8
+                daily:
+                  - date: '2026-12-25'
+                    events: 20
+                    active_listeners: 4
+                    play_complete: 9
+                    skips: 6
+                    repeats: 2
+                    likes: 2
+                    dislikes: 1
+                    listening_minutes: 42.5
+                event_types:
+                  - event_type: play_complete
+                    count: 9
+                    share: 0.45
+                  - event_type: skip
+                    count: 6
+                    share: 0.3
+                  - event_type: repeat
+                    count: 2
+                    share: 0.1
+                  - event_type: like
+                    count: 2
+                    share: 0.1
+                  - event_type: dislike
+                    count: 1
+                    share: 0.05
+                top_tracks:
+                  - track_id: 33333333-3333-7333-8333-333333333333
+                    artist: Artist
+                    title: Title
+                    events: 12
+                    play_complete: 5
+                    skips: 3
+                    repeats: 2
+                    likes: 1
+                    dislikes: 1
+                    unique_listeners: 3
+                    listening_minutes: 12.25
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/admin/invites:
+    get:
+      tags: [Admin]
+      operationId: listAdminInvites
+      summary: Список приглашений с пагинацией и статусами
+      description: >-
+        Возвращает приглашения, отсортированные по created_at DESC, code DESC.
+        Статус: used при used_at IS NOT NULL, иначе expired при expires_at <= now,
+        иначе active. Доступно только роли admin.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Страница приглашений.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminInvitesResponse'
+              example:
+                items:
+                  - code: INV-ABC123
+                    status: used
+                    created_by_username: admin
+                    used_by_username: alice
+                    expires_at: '2026-12-28T12:00:00Z'
+                    used_at: '2026-12-25T10:00:00Z'
+                    created_at: '2026-12-25T09:00:00Z'
+                  - code: INV-DEF456
+                    status: active
+                    created_by_username: admin
+                    used_by_username: null
+                    expires_at: '2026-12-28T12:00:00Z'
+                    used_at: null
+                    created_at: '2026-12-25T11:00:00Z'
+                total: 2
+                limit: 20
+                offset: 0
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/playlists:
+    get:
+      tags: [Playlists]
+      operationId: listPlaylists
+      summary: Свои и доступные совместные плейлисты
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Список плейлистов.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [Playlists]
+      operationId: createPlaylist
+      summary: Создать плейлист
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePlaylistRequest'
+      responses:
+        '201':
+          description: Плейлист создан.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Playlist'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/playlists/{id}:
+    get:
+      tags: [Playlists]
+      operationId: getPlaylist
+      summary: Детали плейлиста с треками
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PlaylistIdPath'
+      responses:
+        '200':
+          description: Плейлист и упорядоченные треки.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/PlaylistNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [Playlists]
+      operationId: updatePlaylist
+      summary: Изменить название или совместный доступ
+      description: Только владелец.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PlaylistIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdatePlaylistRequest'
+      responses:
+        '200':
+          description: Обновлённый плейлист.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Playlist'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/PlaylistNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      tags: [Playlists]
+      operationId: deletePlaylist
+      summary: Удалить плейлист
+      description: Только владелец.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PlaylistIdPath'
+      responses:
+        '204':
+          description: Плейлист удалён.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/PlaylistNotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/playlists/{id}/tracks:
+    post:
+      tags: [Playlists]
+      operationId: addPlaylistTrack
+      summary: Добавить трек в плейлист
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PlaylistIdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddPlaylistTrackRequest'
+      responses:
+        '201':
+          description: Трек добавлен.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaylistTrackAdded'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Плейлист или трек не найден.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Трек уже есть в плейлисте (`PLAYLIST_TRACK_EXISTS`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/playlists/{id}/tracks/{trackId}:
+    delete:
+      tags: [Playlists]
+      operationId: removePlaylistTrack
+      summary: Удалить трек из плейлиста
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PlaylistIdPath'
+        - $ref: '#/components/parameters/TrackIdPathSmall'
+      responses:
+        '204':
+          description: Трек удалён, позиции перенумерованы.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Плейлист или трек в нём не найден.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/tracks/{id}/lyrics:
+    get:
+      tags: [Lyrics]
+      operationId: getTrackLyrics
+      summary: Получить синхронизированный текст трека
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TrackIdPath'
+      responses:
+        '200':
+          description: Текст трека (возможно пустой).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrackLyricsResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/TrackNotFound'
+        '502':
+          description: LRCLIB недоступен (`LYRICS_PROVIDER_UNAVAILABLE`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/search:
+    get:
+      tags: [Search]
+      operationId: searchTracks
+      summary: Поиск треков в YouTube Music
+      description: >-
+        Выполняет поиск через InnerTube WEB_REMIX с фильтром `music_songs`.
+        Обложки возвращаются через прокси-URL бэкенда `/api/v1/covers?u=...`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+          description: Поисковый запрос, например `artist title`.
+      responses:
+        '200':
+          description: Результаты поиска.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '502':
+          description: YouTube Music недоступен (`YOUTUBE_UPSTREAM_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: YouTube-клиент не сконфигурирован (`YOUTUBE_UNAVAILABLE`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/stream/{videoId}:
+    get:
+      tags: [Stream]
+      operationId: streamByVideoID
+      summary: Потоковый релей аудио по YouTube video id
+      description: >-
+        Пробрасывает Range-запрос к googlevideo.com и возвращает аудиопоток без
+        записи на диск. При 403/410 от googlevideo.com кэш URL сбрасывается и
+        выполняется один повторный резолв через InnerTube ANDROID_VR.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: videoId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]{1,64}$'
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+          description: HTTP Range, например `bytes=0-1048575`.
+      responses:
+        '200':
+          description: Полный аудиопоток.
+          headers:
+            Accept-Ranges:
+              schema:
+                type: string
+                example: bytes
+            Content-Length:
+              schema:
+                type: integer
+            Content-Type:
+              schema:
+                type: string
+                example: audio/webm
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Частичный аудиопоток (Range).
+          headers:
+            Accept-Ranges:
+              schema:
+                type: string
+                example: bytes
+            Content-Length:
+              schema:
+                type: integer
+            Content-Range:
+              schema:
+                type: string
+                example: bytes 0-1023/4096000
+            Content-Type:
+              schema:
+                type: string
+                example: audio/webm
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '502':
+          description: Не удалось получить аудиопоток (`YOUTUBE_UPSTREAM_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: YouTube-клиент не сконфигурирован (`YOUTUBE_UNAVAILABLE`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/tracks/{id}/stream:
+    get:
+      tags: [Stream]
+      operationId: streamTrackByID
+      summary: Потоковый релей аудио по внутреннему id трека
+      description: >-
+        Находит источник `yt_music` в `track_sources`. Если источника нет,
+        выполняет поиск `"$artist $title"` в YouTube Music, выбирает лучшее
+        совпадение по длительности ±20 секунд, сохраняет source и сразу отдаёт
+        аудиопоток. Поддерживает Range и те же правила повтора при 403/410.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/TrackIdPath'
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Полный аудиопоток.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Частичный аудиопоток (Range).
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: >-
+            Трек не найден (`TRACK_NOT_FOUND`) или не удалось подобрать
+            источник в YouTube Music (`TRACK_SOURCE_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: YouTube Music недоступен (`YOUTUBE_UPSTREAM_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: YouTube-клиент не сконфигурирован (`YOUTUBE_UNAVAILABLE`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/v1/covers:
+    get:
+      tags: [Covers]
+      operationId: proxyCover
+      summary: Проксирование обложек
+      description: >-
+        Загружает обложку с разрешённого хоста (`*.ytimg.com`,
+        `*.googleusercontent.com`, `*.ggpht.com`, `*.dzcdn.net`) и кэширует
+        ответ на сутки.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: u
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uri
+          description: URL обложки на разрешённом хосте.
+      responses:
+        '200':
+          description: Изображение обложки.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: public, max-age=86400
+          content:
+            image/*:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          description: Обложка не найдена (`COVER_NOT_FOUND`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: Не удалось загрузить обложку (`COVER_UPSTREAM_ERROR`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >-
+        Access-токен в заголовке Authorization: Bearer <token>. Схема Bearer
+        регистронезависима, заголовок должен содержать ровно два поля.
+  parameters:
+    TrackIdPath:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    TrackIdPathSmall:
+      name: trackId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    PlaylistIdPath:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    ValidationError:
+      description: Некорректные параметры или тело запроса (`VALIDATION_ERROR`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Нет или невалиден Bearer access-токен (`UNAUTHORIZED`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Недостаточно прав (`FORBIDDEN`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TrackNotFound:
+      description: Трек не найден (`TRACK_NOT_FOUND`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    PlaylistNotFound:
+      description: Плейлист не найден (`PLAYLIST_NOT_FOUND`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    InternalError:
+      description: Внутренняя ошибка сервера (`INTERNAL_ERROR`).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    HealthOK:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+    HealthUnavailable:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum:
+            - unavailable
+    RegisterRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - username
+        - password
+        - invite_code
+      properties:
+        username:
+          type: string
+          minLength: 1
+          description: Имя пользователя.
+        password:
+          type: string
+          minLength: 1
+          description: Пароль в открытом виде; передаётся только по защищённому соединению.
+        invite_code:
+          type: string
+          minLength: 1
+          description: Одноразовый инвайт-код.
+        device_name:
+          type: string
+          default: unknown
+          description: Имя устройства для привязки refresh-токена. При отсутствии используется unknown.
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - username
+        - password
+      properties:
+        username:
+          type: string
+          minLength: 1
+        password:
+          type: string
+          minLength: 1
+        device_name:
+          type: string
+          default: unknown
+          description: Имя устройства для привязки refresh-токена. При отсутствии используется unknown.
+    RefreshRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - refresh_token
+      properties:
+        refresh_token:
+          type: string
+          description: Действующий refresh-токен, который будет отозван и заменён.
+    CreateInviteRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - expires_in_hours
+      properties:
+        expires_in_hours:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 2562047
+          description: >-
+            Срок действия инвайта в часах. Верхняя граница защищает умножение на
+            time.Hour от переполнения time.Duration.
+    User:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - username
+        - role
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: UUIDv7 пользователя.
+        username:
+          type: string
+        role:
+          type: string
+          enum:
+            - admin
+            - user
+    AuthSession:
+      type: object
+      additionalProperties: false
+      required:
+        - user
+        - access_token
+        - refresh_token
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        access_token:
+          type: string
+          description: Короткоживущий JWT access-токен.
+        refresh_token:
+          type: string
+          description: Непрозрачный refresh-токен для ротации.
+    TokenPair:
+      type: object
+      additionalProperties: false
+      required:
+        - access_token
+        - refresh_token
+      properties:
+        access_token:
+          type: string
+          description: Новый JWT access-токен.
+        refresh_token:
+          type: string
+          description: Новый refresh-токен; предыдущий отозван.
+    InviteResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - expires_at
+      properties:
+        code:
+          type: string
+          description: Одноразовый инвайт-код.
+        expires_at:
+          type: string
+          format: date-time
+          description: Момент истечения в UTC, строка RFC3339.
+    TrackResolveRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - provider
+        - external_id
+        - artist
+        - title
+        - duration_sec
+      properties:
+        provider:
+          type: string
+          enum:
+            - yt_music
+            - soundcloud
+          description: Стабильный идентификатор музыкального источника.
+        external_id:
+          type: string
+          minLength: 1
+          description: Идентификатор трека у провайдера.
+        artist:
+          type: string
+          minLength: 1
+        title:
+          type: string
+          minLength: 1
+        album:
+          type: string
+          default: ''
+        duration_sec:
+          type: integer
+          minimum: 1
+          description: Длительность трека в секундах.
+        cover_url:
+          type: string
+          default: ''
+          description: URL обложки альбома; не ссылка на аудиопоток.
+    TrackResolveResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - track_id
+        - created
+      properties:
+        track_id:
+          type: string
+          format: uuid
+          description: Канонический UUID трека.
+        created:
+          type: boolean
+          description: true, если трек создан этим запросом; false при повторном сопоставлении.
+    ReactionRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - reaction
+      properties:
+        reaction:
+          type: integer
+          enum:
+            - -1
+            - 0
+            - 1
+          description: 1 — лайк, -1 — дизлайк, 0 — снять реакцию.
+        recommendation_id:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: >-
+            Опциональный идентификатор показа «Моей волны». Для reaction ±1
+            валидный показ учитывается как like/dislike outcome; невалидный
+            игнорируется без отклонения реакции.
+    ListeningEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - track_id
+        - event_type
+        - listen_percent
+        - occurred_at
+      properties:
+        track_id:
+          type: string
+          format: uuid
+          description: UUID трека из канонического каталога.
+        event_type:
+          type: string
+          enum:
+            - play_complete
+            - skip
+            - repeat
+            - like
+            - dislike
+        listen_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Доля прослушанного трека в процентах.
+        occurred_at:
+          type: string
+          format: date-time
+          description: Время события на клиенте, строка RFC3339.
+        recommendation_id:
+          type:
+            - string
+            - 'null'
+          format: uuid
+          description: >-
+            Опциональный идентификатор показа рекомендации. Валидный показ
+            пользователя учитывается в reco_outcomes_total; невалидный/чужой
+            сохраняется как NULL, событие всё равно принимается.
+    EventsRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - events
+      properties:
+        events:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ListeningEvent'
+    EventsIngestedResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - ingested
+      properties:
+        ingested:
+          type: integer
+          minimum: 1
+          description: Количество сохранённых событий.
+    UserProfile:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - username
+        - role
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: UUIDv7 пользователя.
+        username:
+          type: string
+        role:
+          type: string
+          enum:
+            - admin
+            - user
+        created_at:
+          type: string
+          format: date-time
+          description: Момент регистрации в UTC, строка RFC3339.
+    TrackSource:
+      type: object
+      additionalProperties: false
+      required:
+        - provider
+        - external_id
+      properties:
+        provider:
+          type: string
+          enum:
+            - yt_music
+            - soundcloud
+          description: Стабильный идентификатор музыкального источника.
+        external_id:
+          type: string
+          description: Идентификатор трека у провайдера.
+    LikedTrack:
+      type: object
+      additionalProperties: false
+      required:
+        - track_id
+        - artist
+        - title
+        - album
+        - duration_sec
+        - cover_url
+        - liked_at
+        - sources
+      properties:
+        track_id:
+          type: string
+          format: uuid
+          description: Канонический UUID трека.
+        artist:
+          type: string
+        title:
+          type: string
+        album:
+          type: string
+        duration_sec:
+          type: integer
+          minimum: 1
+        cover_url:
+          type: string
+        liked_at:
+          type: string
+          format: date-time
+          description: Момент последнего обновления реакции, UTC RFC3339.
+        sources:
+          type: array
+          description: >-
+            Все привязанные источники трека, упорядоченные по provider и
+            external_id. Не содержит временных ссылок на аудиопотоки.
+          items:
+            $ref: '#/components/schemas/TrackSource'
+    LibraryLikesResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - total
+        - limit
+        - offset
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LikedTrack'
+        total:
+          type: integer
+          minimum: 0
+          description: Общее количество лайкнутых треков без учёта limit/offset.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          minimum: 0
+    RecommendationWaveResponse:
+      type: object
+      additionalProperties: false
+      required: [batch_id, cold_start, items]
+      properties:
+        batch_id:
+          type: string
+          format: uuid
+        cold_start:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecommendationItem'
+    RecommendationItem:
+      type: object
+      additionalProperties: false
+      required:
+        - recommendation_id
+        - track_id
+        - artist
+        - title
+        - duration_sec
+        - cover_url
+        - source_bucket
+        - graph_provider
+        - sources
+      properties:
+        recommendation_id:
+          type: string
+          format: uuid
+        track_id:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        artist:
+          type: string
+        title:
+          type: string
+        duration_sec:
+          type: integer
+          minimum: 0
+        cover_url:
+          type: string
+        source_bucket:
+          type: string
+          enum: [graph_discovery, familiar, social, exploration, cold_start]
+        graph_provider:
+          type: string
+          enum: [yt_related, deezer, cooccurrence, social, chart, none]
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrackSource'
+    RelatedTracksRequest:
+      type: object
+      additionalProperties: false
+      required: [provider, items]
+      properties:
+        provider:
+          type: string
+          enum: [yt_related]
+        items:
+          type: array
+          minItems: 1
+          maxItems: 15
+          items:
+            $ref: '#/components/schemas/RelatedTrackInput'
+    RelatedTrackInput:
+      type: object
+      additionalProperties: false
+      required: [external_id, artist, title, duration_sec]
+      properties:
+        external_id:
+          type: string
+          minLength: 1
+        artist:
+          type: string
+          minLength: 1
+        title:
+          type: string
+          minLength: 1
+        duration_sec:
+          type: integer
+          minimum: 60
+          maximum: 600
+        cover_url:
+          type: string
+          default: ''
+    RelatedTracksIngestedResponse:
+      type: object
+      additionalProperties: false
+      required: [ingested]
+      properties:
+        ingested:
+          type: integer
+          minimum: 1
+          maximum: 15
+    RecommendationStatsResponse:
+      type: object
+      additionalProperties: false
+      required: [days, groups]
+      properties:
+        days:
+          type: integer
+          minimum: 1
+          maximum: 365
+        groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecommendationStatGroup'
+    RecommendationStatGroup:
+      type: object
+      additionalProperties: false
+      required:
+        - source_bucket
+        - graph_provider
+        - impressions
+        - play_complete
+        - skips
+        - likes
+        - dislikes
+        - completion_rate
+        - skip_rate
+        - like_rate
+      properties:
+        source_bucket:
+          type: string
+          enum: [graph_discovery, familiar, social, exploration, cold_start]
+        graph_provider:
+          type: string
+          enum: [yt_related, deezer, cooccurrence, social, chart, none]
+        impressions:
+          type: integer
+          minimum: 0
+        play_complete:
+          type: integer
+          minimum: 0
+        skips:
+          type: integer
+          minimum: 0
+        likes:
+          type: integer
+          minimum: 0
+        dislikes:
+          type: integer
+          minimum: 0
+        completion_rate:
+          type: number
+          minimum: 0
+        skip_rate:
+          type: number
+          minimum: 0
+        like_rate:
+          type: number
+          minimum: 0
+    Playlist:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - owner_id
+        - owner_username
+        - title
+        - is_collaborative
+        - track_count
+        - created_at
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        owner_id:
+          type: string
+          format: uuid
+        owner_username:
+          type: string
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        is_collaborative:
+          type: boolean
+        track_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PlaylistListResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Playlist'
+    PlaylistDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - owner_id
+        - owner_username
+        - title
+        - is_collaborative
+        - track_count
+        - created_at
+        - updated_at
+        - tracks
+      properties:
+        id:
+          type: string
+          format: uuid
+        owner_id:
+          type: string
+          format: uuid
+        owner_username:
+          type: string
+        title:
+          type: string
+        is_collaborative:
+          type: boolean
+        track_count:
+          type: integer
+          minimum: 0
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        tracks:
+          type: array
+          items:
+            $ref: '#/components/schemas/PlaylistTrackItem'
+    PlaylistTrackItem:
+      type: object
+      additionalProperties: false
+      required:
+        - track_id
+        - artist
+        - title
+        - album
+        - duration_sec
+        - cover_url
+        - position
+        - added_by
+        - added_at
+        - sources
+      properties:
+        track_id:
+          type: string
+          format: uuid
+        artist:
+          type: string
+        title:
+          type: string
+        album:
+          type: string
+        duration_sec:
+          type: integer
+          minimum: 1
+        cover_url:
+          type: string
+        position:
+          type: integer
+          minimum: 1
+        added_by:
+          type:
+            - string
+            - 'null'
+          format: uuid
+        added_at:
+          type: string
+          format: date-time
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/TrackSource'
+    CreatePlaylistRequest:
+      type: object
+      additionalProperties: false
+      required: [title]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        is_collaborative:
+          type: boolean
+          default: false
+    UpdatePlaylistRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        is_collaborative:
+          type: boolean
+    AddPlaylistTrackRequest:
+      type: object
+      additionalProperties: false
+      required: [track_id]
+      properties:
+        track_id:
+          type: string
+          format: uuid
+    PlaylistTrackAdded:
+      type: object
+      additionalProperties: false
+      required: [track_id, position]
+      properties:
+        track_id:
+          type: string
+          format: uuid
+        position:
+          type: integer
+          minimum: 1
+    TrackLyricsResponse:
+      type: object
+      additionalProperties: false
+      required: [track_id, synced_lyrics, plain_lyrics, instrumental]
+      properties:
+        track_id:
+          type: string
+          format: uuid
+        synced_lyrics:
+          type: string
+        plain_lyrics:
+          type: string
+        instrumental:
+          type: boolean
+    SearchTrack:
+      type: object
+      additionalProperties: false
+      required: [video_id, title, artist, duration_sec, cover_url]
+      properties:
+        video_id:
+          type: string
+        title:
+          type: string
+        artist:
+          type: string
+        duration_sec:
+          type: integer
+        cover_url:
+          type: string
+          description: URL обложки через `/api/v1/covers?u=...` (или исходный, если хост не разрешён).
+    SearchResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchTrack'
+    AdminPeriod:
+      type: object
+      additionalProperties: false
+      required: [days, from, to]
+      properties:
+        days:
+          type: integer
+          minimum: 1
+          maximum: 365
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+    AdminSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - total_users
+        - new_users
+        - active_listeners
+        - total_events
+        - play_complete
+        - skips
+        - repeats
+        - likes
+        - dislikes
+        - completion_rate
+        - skip_rate
+        - listening_minutes
+        - total_tracks
+        - total_playlists
+      properties:
+        total_users:
+          type: integer
+          minimum: 0
+        new_users:
+          type: integer
+          minimum: 0
+        active_listeners:
+          type: integer
+          minimum: 0
+        total_events:
+          type: integer
+          minimum: 0
+        play_complete:
+          type: integer
+          minimum: 0
+        skips:
+          type: integer
+          minimum: 0
+        repeats:
+          type: integer
+          minimum: 0
+        likes:
+          type: integer
+          minimum: 0
+        dislikes:
+          type: integer
+          minimum: 0
+        completion_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+        skip_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+        listening_minutes:
+          type: number
+          minimum: 0
+        total_tracks:
+          type: integer
+          minimum: 0
+        total_playlists:
+          type: integer
+          minimum: 0
+    AdminDailyStat:
+      type: object
+      additionalProperties: false
+      required:
+        - date
+        - events
+        - active_listeners
+        - play_complete
+        - skips
+        - repeats
+        - likes
+        - dislikes
+        - listening_minutes
+      properties:
+        date:
+          type: string
+          pattern: '^\d{4}-\d{2}-\d{2}$'
+        events:
+          type: integer
+          minimum: 0
+        active_listeners:
+          type: integer
+          minimum: 0
+        play_complete:
+          type: integer
+          minimum: 0
+        skips:
+          type: integer
+          minimum: 0
+        repeats:
+          type: integer
+          minimum: 0
+        likes:
+          type: integer
+          minimum: 0
+        dislikes:
+          type: integer
+          minimum: 0
+        listening_minutes:
+          type: number
+          minimum: 0
+    AdminEventTypeStat:
+      type: object
+      additionalProperties: false
+      required: [event_type, count, share]
+      properties:
+        event_type:
+          type: string
+          enum:
+            - play_complete
+            - skip
+            - repeat
+            - like
+            - dislike
+        count:
+          type: integer
+          minimum: 0
+        share:
+          type: number
+          minimum: 0
+          maximum: 1
+    AdminTopTrack:
+      type: object
+      additionalProperties: false
+      required:
+        - track_id
+        - artist
+        - title
+        - events
+        - play_complete
+        - skips
+        - repeats
+        - likes
+        - dislikes
+        - unique_listeners
+        - listening_minutes
+      properties:
+        track_id:
+          type: string
+          format: uuid
+        artist:
+          type: string
+        title:
+          type: string
+        events:
+          type: integer
+          minimum: 0
+        play_complete:
+          type: integer
+          minimum: 0
+        skips:
+          type: integer
+          minimum: 0
+        repeats:
+          type: integer
+          minimum: 0
+        likes:
+          type: integer
+          minimum: 0
+        dislikes:
+          type: integer
+          minimum: 0
+        unique_listeners:
+          type: integer
+          minimum: 0
+        listening_minutes:
+          type: number
+          minimum: 0
+    AdminOverviewResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - generated_at
+        - period
+        - summary
+        - daily
+        - event_types
+        - top_tracks
+      properties:
+        generated_at:
+          type: string
+          format: date-time
+        period:
+          $ref: '#/components/schemas/AdminPeriod'
+        summary:
+          $ref: '#/components/schemas/AdminSummary'
+        daily:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminDailyStat'
+        event_types:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminEventTypeStat'
+        top_tracks:
+          type: array
+          maxItems: 10
+          items:
+            $ref: '#/components/schemas/AdminTopTrack'
+    AdminInviteItem:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - status
+        - created_by_username
+        - used_by_username
+        - expires_at
+        - used_at
+        - created_at
+      properties:
+        code:
+          type: string
+        status:
+          type: string
+          enum:
+            - active
+            - used
+            - expired
+        created_by_username:
+          type: string
+          description: Пустая строка, если создатель не указан.
+        used_by_username:
+          type:
+            - string
+            - 'null'
+        expires_at:
+          type: string
+          format: date-time
+        used_at:
+          type:
+            - string
+            - 'null'
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    AdminInvitesResponse:
+      type: object
+      additionalProperties: false
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminInviteItem'
+        total:
+          type: integer
+          minimum: 0
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+        offset:
+          type: integer
+          minimum: 0
+    ErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          description: >-
+            Машиночитаемый код ошибки: VALIDATION_ERROR, INVALID_INVITE,
+            INVITE_ALREADY_USED, USERNAME_TAKEN, INVALID_CREDENTIALS,
+            INVALID_REFRESH_TOKEN, UNAUTHORIZED, FORBIDDEN, TRACK_NOT_FOUND,
+            TRACK_SOURCE_NOT_FOUND, YOUTUBE_UPSTREAM_ERROR, YOUTUBE_UNAVAILABLE,
+            COVER_NOT_FOUND, COVER_UPSTREAM_ERROR,
+            PLAYLIST_NOT_FOUND, PLAYLIST_TRACK_EXISTS,
+            PLAYLIST_TRACK_NOT_FOUND, LYRICS_PROVIDER_UNAVAILABLE,
+            INTERNAL_ERROR.
+        message:
+          type: string
+          description: Человекочитаемое описание ошибки.
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required:
+        - error
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorDetail'

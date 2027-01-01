@@ -1,0 +1,96 @@
+---
+- name: Generate PostgreSQL SSL CA and server certificate
+  become: true
+  block:
+    - name: Create directory for certs
+      ansible.builtin.file:
+        path: "{{ pg_certs_dir }}"
+        state: directory
+        owner: "{{ new_user }}"
+        group: "{{ new_group }}"
+        mode: '0755'
+
+    - name: Generate CA private key
+      community.crypto.openssl_privatekey:
+        path: "{{ pg_certs_dir }}/ca.key"
+        type: "{{ pg_ssl_key_type }}"
+        owner: root
+        group: root
+        mode: '0600'
+      register: pg_ca_privatekey
+
+    - name: Generate CA CSR in memory
+      community.crypto.openssl_csr_pipe:
+        privatekey_path: "{{ pg_certs_dir }}/ca.key"
+        common_name: "{{ pg_ssl_ca_cn }}"
+        use_common_name_for_san: false
+        basic_constraints:
+          - "CA:TRUE"
+        basic_constraints_critical: true
+        key_usage:
+          - keyCertSign
+          - cRLSign
+        key_usage_critical: true
+      register: ca_csr
+
+    - name: Generate self-signed CA certificate
+      community.crypto.x509_certificate:
+        path: "{{ pg_certs_dir }}/ca.crt"
+        csr_content: "{{ ca_csr.csr }}"
+        privatekey_path: "{{ pg_certs_dir }}/ca.key"
+        provider: selfsigned
+        selfsigned_not_after: "{{ pg_ssl_cert_days }}"
+        owner: "{{ pg_uid }}"
+        group: "{{ pg_gid }}"
+        mode: '0644'
+      register: pg_ca_certificate
+
+    - name: Generate server private key
+      community.crypto.openssl_privatekey:
+        path: "{{ pg_certs_dir }}/server.key"
+        type: "{{ pg_ssl_key_type }}"
+        owner: "{{ pg_uid }}"
+        group: "{{ pg_gid }}"
+        mode: '0600'
+      register: pg_server_privatekey
+
+    - name: Generate server CSR in memory
+      community.crypto.openssl_csr_pipe:
+        privatekey_path: "{{ pg_certs_dir }}/server.key"
+        common_name: "{{ pg_primary_ip }}"
+        subject_alt_name:
+          - "IP:{{ pg_primary_ip }}"
+        extended_key_usage:
+          - serverAuth
+      register: server_csr
+
+    - name: Sign server certificate with CA
+      community.crypto.x509_certificate:
+        path: "{{ pg_certs_dir }}/server.crt"
+        csr_content: "{{ server_csr.csr }}"
+        provider: ownca
+        ownca_path: "{{ pg_certs_dir }}/ca.crt"
+        ownca_privatekey_path: "{{ pg_certs_dir }}/ca.key"
+        ownca_not_after: "{{ pg_ssl_cert_days }}"
+        owner: "{{ pg_uid }}"
+        group: "{{ pg_gid }}"
+        mode: '0644'
+      register: pg_server_certificate
+
+    - name: Check whether PostgreSQL CA changed
+      ansible.builtin.set_fact:
+        pg_ca_changed: >-
+          {{
+            (pg_ca_privatekey.changed | default(false)) or
+            (pg_ca_certificate.changed | default(false))
+          }}
+
+    - name: Check whether PostgreSQL certificate files changed
+      ansible.builtin.set_fact:
+        pg_ssl_certs_changed: >-
+          {{
+            (pg_ca_privatekey.changed | default(false)) or
+            (pg_ca_certificate.changed | default(false)) or
+            (pg_server_privatekey.changed | default(false)) or
+            (pg_server_certificate.changed | default(false))
+          }}

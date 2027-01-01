@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+out="/opt/monitoring/node_exporter/textfile/pg18_music_primary.prom"
+tmp="$(mktemp "${out}.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+now="$(date +%s)"
+scrape_success=0
+
+sql="SELECT COALESCE((SELECT CASE WHEN active THEN 1 ELSE 0 END FROM pg_replication_slots WHERE slot_name = '{{ pg_repl_slot }}'), 0), COALESCE((SELECT GREATEST(COALESCE(pg_wal_lsn_diff(sent_lsn, replay_lsn), 0::bigint), 0::bigint) FROM pg_stat_replication LIMIT 1), 0::bigint), COALESCE((SELECT failed_count FROM pg_stat_archiver), 0), COALESCE((SELECT archived_count FROM pg_stat_archiver), 0);"
+
+if values="$(docker exec {{ pg_target_container_name }} psql -U {{ pg_admin_user }} -d {{ pg_db_name }} -At -F '|' -c "$sql" 2>/dev/null)"; then
+    IFS='|' read -r replication_active replication_lag archive_failed archive_count <<< "$values"
+    scrape_success=1
+else
+    replication_active=0
+    replication_lag=0
+    archive_failed=0
+    archive_count=0
+fi
+
+cat > "$tmp" <<EOF
+# HELP pg18_music_metrics_timestamp_seconds Unix timestamp of the last metrics collection.
+# TYPE pg18_music_metrics_timestamp_seconds gauge
+pg18_music_metrics_timestamp_seconds{component="primary"} ${now}
+# HELP pg18_music_primary_up Whether the primary PostgreSQL metrics query succeeded.
+# TYPE pg18_music_primary_up gauge
+pg18_music_primary_up ${scrape_success}
+# HELP pg18_music_replication_active Whether the configured physical replication slot is active.
+# TYPE pg18_music_replication_active gauge
+pg18_music_replication_active ${replication_active}
+# HELP pg18_music_replication_lag_bytes WAL replication lag in bytes.
+# TYPE pg18_music_replication_lag_bytes gauge
+pg18_music_replication_lag_bytes ${replication_lag}
+# HELP pg18_music_wal_archive_failures_total Number of failed WAL archive operations.
+# TYPE pg18_music_wal_archive_failures_total counter
+pg18_music_wal_archive_failures_total ${archive_failed}
+# HELP pg18_music_wal_archived_total Number of successfully archived WAL files.
+# TYPE pg18_music_wal_archived_total counter
+pg18_music_wal_archived_total ${archive_count}
+EOF
+
+chmod 0644 "$tmp"
+mv -f "$tmp" "$out"
+trap - EXIT
+
+test "$scrape_success" -eq 1

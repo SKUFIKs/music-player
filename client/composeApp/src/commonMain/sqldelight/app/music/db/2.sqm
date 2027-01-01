@@ -1,0 +1,17 @@
+CREATE TABLE downloaded_tracks (
+    track_key TEXT NOT NULL PRIMARY KEY,
+    track_id TEXT NOT NULL,
+    source_key TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    title TEXT NOT NULL,
+    album TEXT NOT NULL,
+    duration_sec INTEGER NOT NULL,
+    cover_url TEXT NOT NULL,
+    liked_at TEXT,
+    sources_json TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    mime_type TEXT NOT NULL,
+    file_size_bytes INTEGER NOT NULL,
+    downloaded_at INTEGER NOT NULL,
+    from_liked_collection INTEGER NOT NULL
+);

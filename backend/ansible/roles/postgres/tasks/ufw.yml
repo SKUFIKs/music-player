@@ -1,0 +1,52 @@
+---
+- name: Allow PostgreSQL replication port in UFW
+  become: true
+  community.general.ufw:
+    rule: allow
+    proto: tcp
+    from_ip: "{{ pg_replica_ip }}"
+    to_ip: "{{ pg_primary_ip }}"
+    port: "{{ pg_port | string }}"
+    comment: "PostgreSQL 18 music replication"
+  when: pg_manage_ufw | bool
+
+- name: Restrict Docker published PostgreSQL port in DOCKER-USER
+  become: true
+  ansible.builtin.blockinfile:
+    path: /etc/ufw/after.rules
+    marker: "# {mark} ANSIBLE MANAGED DOCKER-USER PG18"
+    block: |
+      *filter
+      :DOCKER-USER - [0:0]
+      -F DOCKER-USER
+      -A DOCKER-USER -i {{ pg_ext_iface }} -p tcp -m conntrack --ctorigdstport {{ pg_port }} -s {{ pg_replica_ip }}/32 -j RETURN
+      -A DOCKER-USER -i {{ pg_ext_iface }} -p tcp -m conntrack --ctorigdstport {{ pg_port }} -j DROP
+      -A DOCKER-USER -j RETURN
+      COMMIT
+  when:
+    - pg_manage_ufw | bool
+    - pg_restrict_docker_ufw | bool
+
+- name: Read active DOCKER-USER rules
+  become: true
+  ansible.builtin.command:
+    cmd: iptables -S DOCKER-USER
+  register: pg_docker_user_rules
+  changed_when: false
+  check_mode: false
+  when:
+    - pg_manage_ufw | bool
+    - pg_restrict_docker_ufw | bool
+
+- name: Reload UFW when Docker port restriction is not active
+  become: true
+  ansible.builtin.command:
+    cmd: ufw reload
+  changed_when: true
+  when:
+    - pg_manage_ufw | bool
+    - pg_restrict_docker_ufw | bool
+    - >-
+      (('-s ' ~ pg_replica_ip ~ '/32') not in pg_docker_user_rules.stdout) or
+      (('--ctorigdstport ' ~ (pg_port | string)) not in pg_docker_user_rules.stdout) or
+      ('-j DROP' not in pg_docker_user_rules.stdout)

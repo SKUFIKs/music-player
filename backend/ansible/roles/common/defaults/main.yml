@@ -1,0 +1,7 @@
+item:
+  - curl
+  - git
+  - htop
+
+new_group: api-musics
+new_user: musics-user

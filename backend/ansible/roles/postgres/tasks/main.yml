@@ -1,0 +1,18 @@
+---
+- name: Install role dependencies on target host
+  become: true
+  ansible.builtin.apt:
+    name:
+      - acl
+      - python3-cryptography
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Deploy PostgreSQL 18 Primary
+  ansible.builtin.include_tasks: primary.yml
+  when: inventory_hostname == pg_primary_host
+
+- name: Deploy PostgreSQL 18 Replica
+  ansible.builtin.include_tasks: replica.yml
+  when: inventory_hostname == pg_replica_host

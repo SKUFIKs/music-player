@@ -1,0 +1,93 @@
+name: {{ pg_project_name }}
+
+services:
+  db:
+    image: {{ pg_image }}
+    container_name: {{ pg_container_name }}
+    restart: unless-stopped
+    ports:
+      - "{{ pg_primary_ip }}:{{ pg_port }}:5432"
+{% if pg_bind_localhost | bool %}
+      - "127.0.0.1:{{ pg_port }}:5432"
+{% endif %}
+    mem_limit: {{ pg_mem_limit }}
+    cpus: "{{ pg_cpus }}"
+    shm_size: {{ pg_shm_size }}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U {{ pg_admin_user }} -d {{ pg_db_name }}"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    environment:
+      POSTGRES_USER: "{{ pg_admin_user }}"
+      POSTGRES_PASSWORD: "{{ pg_admin_password }}"
+      POSTGRES_DB: "{{ pg_db_name }}"
+    volumes:
+      - {{ pg_volume_name }}:/var/lib/postgresql
+      - {{ pg_wal_archive_dir }}:/var/lib/postgresql/wal-archive
+      - ./init:/docker-entrypoint-initdb.d:ro
+      - ./certs/server.crt:/etc/postgresql/certs/server.crt:ro
+      - ./certs/server.key:/etc/postgresql/certs/server.key:ro
+      - ./certs/ca.crt:/etc/postgresql/certs/ca.crt:ro
+    networks:
+      - {{ pg_network_name }}
+    command:
+      - postgres
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/etc/postgresql/certs/server.crt
+      - -c
+      - ssl_key_file=/etc/postgresql/certs/server.key
+      - -c
+      - ssl_ca_file=/etc/postgresql/certs/ca.crt
+      - -c
+      - ssl_min_protocol_version={{ pg_ssl_min_protocol }}
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=test ! -f /var/lib/postgresql/wal-archive/%f && cp %p /var/lib/postgresql/wal-archive/%f
+      - -c
+      - max_wal_senders={{ pg_max_wal_senders }}
+      - -c
+      - max_replication_slots={{ pg_max_replication_slots }}
+      - -c
+      - max_slot_wal_keep_size={{ pg_max_slot_wal_keep_size }}
+      - -c
+      - hot_standby=on
+      - -c
+      - wal_log_hints=on
+      - -c
+      - shared_buffers={{ pg_shared_buffers }}
+      - -c
+      - effective_cache_size={{ pg_effective_cache_size }}
+      - -c
+      - work_mem={{ pg_work_mem }}
+      - -c
+      - max_connections={{ pg_max_connections }}
+      - -c
+      - checkpoint_completion_target={{ pg_checkpoint_completion_target }}
+      - -c
+      - log_connections=all
+      - -c
+      - log_disconnections=on
+      - -c
+      - log_min_duration_statement={{ pg_log_min_duration_statement }}
+      - -c
+      - log_lock_waits=on
+      - -c
+      - statement_timeout={{ pg_statement_timeout }}
+      - -c
+      - idle_in_transaction_session_timeout={{ pg_idle_in_transaction_session_timeout }}
+      - -c
+      - idle_session_timeout={{ pg_idle_session_timeout }}
+
+volumes:
+  {{ pg_volume_name }}:
+
+networks:
+  {{ pg_network_name }}:
+    driver: bridge

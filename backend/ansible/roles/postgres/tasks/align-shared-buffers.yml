@@ -1,0 +1,22 @@
+---
+- name: Align shared_buffers in postgresql.conf
+  become: true
+  become_user: "{{ new_user }}"
+  ansible.builtin.shell: |
+    docker exec {{ pg_target_container_name }} bash -c '
+      changed=0
+      if ! grep -Fqx "shared_buffers = {{ pg_shared_buffers }}" "$PGDATA/postgresql.conf"; then
+        if grep -qE "^shared_buffers[[:space:]]*=" "$PGDATA/postgresql.conf"; then
+          sed -i -E "s/^shared_buffers[[:space:]]*=.*/shared_buffers = {{ pg_shared_buffers }}/" "$PGDATA/postgresql.conf"
+        else
+          echo "shared_buffers = {{ pg_shared_buffers }}" >> "$PGDATA/postgresql.conf"
+        fi
+        psql -v ON_ERROR_STOP=1 -U {{ pg_admin_user }} -d {{ pg_db_name }} -c "SELECT pg_reload_conf();" >/dev/null
+        changed=1
+      fi
+      if [ "$changed" = 1 ]; then
+        echo CHANGED
+      fi
+    '
+  register: pg_shared_buffers_aligned
+  changed_when: "'CHANGED' in pg_shared_buffers_aligned.stdout"

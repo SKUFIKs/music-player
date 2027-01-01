@@ -1,0 +1,18 @@
+---
+required_packages:
+  - apt-transport-https
+  - ca-certificates
+  - gnupg
+
+docker_arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+
+project_dirs:
+  - /srv/misic/builds
+  - /srv/misic/data
+  - /srv/misic/logs
+  - /srv/misic/tmp
+new_user: musics-user
+new_group: api-musics
+
+
+

@@ -1,0 +1,35 @@
+CREATE TABLE cached_liked_tracks (
+    track_id TEXT PRIMARY KEY NOT NULL,
+    artist TEXT NOT NULL,
+    title TEXT NOT NULL,
+    album TEXT NOT NULL,
+    duration_sec INTEGER NOT NULL,
+    cover_url TEXT NOT NULL,
+    liked_at TEXT NOT NULL,
+    sources_json TEXT NOT NULL
+);
+
+replaceTrack:
+INSERT OR REPLACE INTO cached_liked_tracks(
+    track_id,
+    artist,
+    title,
+    album,
+    duration_sec,
+    cover_url,
+    liked_at,
+    sources_json
+)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+
+selectAll:
+SELECT * FROM cached_liked_tracks ORDER BY liked_at DESC, track_id DESC;
+
+selectById:
+SELECT * FROM cached_liked_tracks WHERE track_id = ?;
+
+deleteById:
+DELETE FROM cached_liked_tracks WHERE track_id = ?;
+
+deleteAll:
+DELETE FROM cached_liked_tracks;

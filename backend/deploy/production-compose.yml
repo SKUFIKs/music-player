@@ -1,0 +1,55 @@
+name: music-player-api
+
+services:
+  api:
+    image: ghcr.io/skufiks/music-player-backend:${IMAGE_TAG:?IMAGE_TAG is required}
+    container_name: music-player-api
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    env_file:
+      - .env
+    environment:
+      HTTP_ADDR: ":8080"
+      METRICS_ADDR: ":9090"
+    ports:
+      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:19090:9090"
+    volumes:
+      - ./certs/ca.crt:/etc/postgresql/certs/ca.crt:ro
+    mem_limit: 1g
+    cpus: "0.5"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  web-admin:
+    image: ghcr.io/skufiks/music-player-web-admin:${IMAGE_TAG:?IMAGE_TAG is required}
+    container_name: music-player-web-admin
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    depends_on:
+      api:
+        condition: service_started
+    ports:
+      - "127.0.0.1:18081:8080"
+    mem_limit: 128m
+    cpus: "0.25"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

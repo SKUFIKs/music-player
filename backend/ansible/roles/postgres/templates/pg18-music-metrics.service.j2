@@ -1,0 +1,8 @@
+[Unit]
+Description=Export PostgreSQL 18 music {{ pg_metrics_component }} metrics
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pg18-music-{{ pg_metrics_component }}-metrics

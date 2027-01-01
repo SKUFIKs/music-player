@@ -1,0 +1,19 @@
+# Build output
+/bin/
+*.exe
+*.test
+coverage.out
+
+docs
+# Local environment
+.env
+
+/ansible/group_vars/*
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db

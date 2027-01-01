@@ -1,0 +1,7 @@
+[Unit]
+Description=Prune old PostgreSQL 18 music WAL archive
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/find {{ pg_wal_archive_dir }} -mindepth 1 -maxdepth 1 -type f -mtime +{{ pg_wal_retention_days }} -delete
