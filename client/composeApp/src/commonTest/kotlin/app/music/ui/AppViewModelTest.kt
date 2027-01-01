@@ -24,6 +24,7 @@ import app.music.domain.PlaybackState
 import app.music.domain.PlaybackStatus
 import app.music.domain.Playlist
 import app.music.domain.PlaylistTrack
+import app.music.domain.PROVIDER_YT_MUSIC
 import app.music.domain.ProxyConfig
 import app.music.domain.ProxyType
 import app.music.domain.QueueItem
@@ -33,6 +34,7 @@ import app.music.domain.ResolvedAudioStream
 import app.music.domain.SettingsRepository
 import app.music.domain.TopTrackStat
 import app.music.domain.Track
+import app.music.domain.TrackSource
 import app.music.domain.TrackDownload
 import app.music.domain.TrackDownloadManager
 import app.music.domain.TrackDownloadStatus
@@ -40,6 +42,7 @@ import app.music.domain.User
 import app.music.domain.downloadKey
 import app.music.extractor.AudioSourceProvider
 import app.music.navigation.AppDestination
+import app.music.player.PlaybackNavigationDispatcher
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -62,11 +65,13 @@ class AppViewModelTest {
 
     @BeforeTest
     fun setUp() {
+        PlaybackNavigationDispatcher.resetForTests()
         Dispatchers.setMain(UnconfinedTestDispatcher())
     }
 
     @AfterTest
     fun tearDown() {
+        PlaybackNavigationDispatcher.resetForTests()
         Dispatchers.resetMain()
     }
 
@@ -1188,6 +1193,109 @@ class AppViewModelTest {
             downloads = disabledDownloads,
         )
         assertEquals(0, disabledDownloads.syncLikedCalls)
+    }
+
+    @Test
+    fun searchLikeResolvesUnsyncedTrackThenTogglesUnlike() {
+        val harness = Harness(loggedIn = true)
+        val searchTrack = Track(
+            id = null,
+            artist = "Artist",
+            title = "Search Song",
+            durationSec = 180,
+            sources = listOf(TrackSource(PROVIDER_YT_MUSIC, "video-1")),
+        )
+        harness.extractor.searchResult = Result.success(listOf(searchTrack))
+        harness.music.resolveResult = Result.success(searchTrack.copy(id = "t-search"))
+        val vm = harness.viewModel
+
+        vm.onSearchQueryChange("Search Song")
+        vm.submitSearch()
+        assertEquals(listOf(searchTrack), vm.uiState.value.search.results)
+
+        vm.toggleSearchTrackLike(searchTrack)
+
+        assertEquals(listOf(reaction("t-search", 1)), harness.music.reactionCalls)
+        val likedResult = vm.uiState.value.search.results.single()
+        assertEquals("t-search", likedResult.id)
+        assertTrue(vm.uiState.value.isTrackLiked(likedResult))
+        assertFalse(vm.uiState.value.isTrackLikePending(likedResult))
+
+        vm.toggleSearchTrackLike(likedResult)
+
+        assertEquals(0, vm.uiState.value.reactions["t-search"])
+        assertEquals(0, vm.uiState.value.reactionFor("t-search"))
+        assertEquals(
+            listOf(reaction("t-search", 1), reaction("t-search", 0)),
+            harness.music.reactionCalls,
+        )
+        assertFalse(vm.uiState.value.isTrackLiked(likedResult))
+    }
+
+    @Test
+    fun downloadOnlyAllowedForLikedOrPlaylistTracks() {
+        val plain = track("t-plain", "Plain")
+        val liked = track("t-liked", "Liked")
+        val playlistTrack = track("t-playlist", "In playlist")
+        val harness = Harness(
+            loggedIn = true,
+            likedPageResult = Result.success(LibraryPage(listOf(liked), total = 1)),
+        )
+        harness.music.playlistsResult = Result.success(
+            listOf(playlist("pl-1", "Mix", trackCount = 1)),
+        )
+        harness.music.playlistDetailResults["pl-1"] = Result.success(
+            Playlist(
+                id = "pl-1",
+                ownerId = "u1",
+                title = "Mix",
+                trackCount = 1,
+                tracks = listOf(PlaylistTrack(track = playlistTrack, position = 0)),
+            ),
+        )
+        val vm = harness.viewModel
+
+        vm.toggleTrackDownload(plain)
+        assertTrue(harness.downloads.toggleCalls.isEmpty())
+        assertTrue(vm.uiState.value.snackbarMessage?.contains("избранного") == true)
+
+        vm.toggleTrackDownload(liked)
+        assertEquals(listOf(liked.downloadKey), harness.downloads.toggleCalls)
+
+        vm.openPlaylist("pl-1")
+        vm.toggleTrackDownload(playlistTrack)
+        assertEquals(
+            listOf(liked.downloadKey, playlistTrack.downloadKey),
+            harness.downloads.toggleCalls,
+        )
+    }
+
+    @Test
+    fun notificationLikeToggleTogglesCurrentTrackAndPublishesState() {
+        val harness = Harness(loggedIn = true)
+        val song = track("t-notify", "Notification Song")
+        val vm = harness.viewModel
+        harness.player.state.value = PlaybackState(
+            currentTrack = song,
+            queue = listOf(song),
+            currentIndex = 0,
+            status = PlaybackStatus.PLAYING,
+        )
+
+        assertTrue(PlaybackNavigationDispatcher.currentLikeState().enabled)
+        assertFalse(PlaybackNavigationDispatcher.currentLikeState().liked)
+
+        assertTrue(PlaybackNavigationDispatcher.requestToggleLike())
+        assertEquals(listOf(reaction("t-notify", 1)), harness.music.reactionCalls)
+        assertTrue(PlaybackNavigationDispatcher.currentLikeState().liked)
+        assertTrue(vm.uiState.value.isTrackLiked(song))
+
+        assertTrue(PlaybackNavigationDispatcher.requestToggleLike())
+        assertEquals(
+            listOf(reaction("t-notify", 1), reaction("t-notify", 0)),
+            harness.music.reactionCalls,
+        )
+        assertFalse(PlaybackNavigationDispatcher.currentLikeState().liked)
     }
 
     private fun track(

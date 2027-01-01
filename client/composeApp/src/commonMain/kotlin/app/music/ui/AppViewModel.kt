@@ -18,10 +18,13 @@ import app.music.domain.SettingsRepository
 import app.music.domain.Track
 import app.music.domain.TrackDownloadManager
 import app.music.domain.User
+import app.music.domain.downloadKey
+import app.music.domain.downloadSourceKey
 import app.music.domain.sameServerOrigin
 import app.music.extractor.AudioSourceProvider
 import app.music.lyrics.LrcParser
 import app.music.navigation.AppDestination
+import app.music.player.PlaybackNavigationDispatcher
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -115,6 +118,32 @@ class AppViewModel(
         viewModelScope.launch {
             trackDownloadManager.state.collect { downloads ->
                 _uiState.update { it.copy(downloads = downloads) }
+            }
+        }
+
+        PlaybackNavigationDispatcher.registerToggleLike {
+            val state = _uiState.value
+            val track = state.playback.currentTrack
+            val trackId = track?.id?.takeIf(String::isNotBlank)
+            if (track == null || trackId == null || trackId in state.pendingReactionIds) {
+                false
+            } else {
+                onLike(track)
+                true
+            }
+        }
+        viewModelScope.launch {
+            _uiState.collect { state ->
+                val trackId = state.playback.currentTrack
+                    ?.id
+                    ?.takeIf(String::isNotBlank)
+                PlaybackNavigationDispatcher.updateLikeState(
+                    liked = trackId != null && state.reactionFor(trackId) == 1,
+                    enabled = trackId != null && trackId !in state.pendingReactionIds,
+                    trackId = trackId,
+                    recommendationId = state.playback.currentRecommendationId
+                        ?.takeIf(String::isNotBlank),
+                )
             }
         }
 
@@ -265,6 +294,7 @@ class AppViewModel(
                 admin = AdminUiState(),
                 reactions = emptyMap(),
                 pendingReactionIds = emptySet(),
+                playlistTrackKeys = emptySet(),
                 settingsMessage = null,
                 settingsError = null,
                 snackbarMessage = null,
@@ -1233,6 +1263,14 @@ class AppViewModel(
     }
 
     fun toggleTrackDownload(track: Track) {
+        if (!_uiState.value.canDownloadTrack(track)) {
+            _uiState.update {
+                it.copy(
+                    snackbarMessage = "Скачивать можно только треки из избранного и плейлистов",
+                )
+            }
+            return
+        }
         trackDownloadManager.toggleTrackDownload(track)
     }
 
@@ -1432,6 +1470,101 @@ class AppViewModel(
 
     fun onLike(track: Track) {
         submitReaction(track, 1)
+    }
+
+    fun toggleSearchTrackLike(track: Track) {
+        val state = _uiState.value
+        val key = track.downloadSourceKey
+        if (state.isTrackLikePending(track)) return
+        val trackId = track.id?.takeIf(String::isNotBlank)
+        val matchedFavorite = state.favorites.items.firstOrNull { favorite ->
+            favorite.downloadSourceKey == key ||
+                (trackId != null && favorite.id == trackId)
+        }
+
+        if (state.isTrackLiked(track)) {
+            val canonical = when {
+                trackId != null && state.reactionFor(trackId) == 1 -> track
+                matchedFavorite != null -> matchedFavorite
+                else -> return
+            }
+            submitReaction(canonical, 1)
+            return
+        }
+
+        _uiState.update { current ->
+            current.copy(
+                search = current.search.copy(
+                    pendingLikeKeys = current.search.pendingLikeKeys + key,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            try {
+                val canonical = if (!track.id.isNullOrBlank()) {
+                    track
+                } else {
+                    musicRepository.resolveAndSync(track)
+                }
+                val canonicalId = canonical.id?.takeIf(String::isNotBlank)
+                    ?: throw IllegalStateException("Не удалось получить идентификатор трека.")
+                musicRepository.setReaction(canonicalId, 1, null)
+                _uiState.update { current ->
+                    val reactions = current.reactions.toMutableMap()
+                    reactions[canonicalId] = 1
+                    val updatedResults = current.search.results.map { item ->
+                        if (item.downloadSourceKey == key ||
+                            item.playbackKey == track.playbackKey
+                        ) {
+                            canonical.copy(
+                                artist = canonical.artist.ifBlank { item.artist },
+                                title = canonical.title.ifBlank { item.title },
+                                album = canonical.album.ifBlank { item.album },
+                                durationSec = if (canonical.durationSec > 0) {
+                                    canonical.durationSec
+                                } else {
+                                    item.durationSec
+                                },
+                                coverUrl = canonical.coverUrl.ifBlank { item.coverUrl },
+                                sources = canonical.sources.ifEmpty { item.sources },
+                                likedAt = canonical.likedAt ?: item.likedAt,
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                    current.copy(
+                        search = current.search.copy(
+                            results = updatedResults,
+                            pendingLikeKeys = current.search.pendingLikeKeys - key,
+                        ),
+                        reactions = reactions,
+                        snackbarMessage = "Добавлено в избранное",
+                    )
+                }
+                if (_uiState.value.isLoggedIn) {
+                    loadFavorites(restart = true)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (isAuthenticationExpired(error)) {
+                    handleSessionExpired(error)
+                } else {
+                    _uiState.update { current ->
+                        current.copy(
+                            search = current.search.copy(
+                                pendingLikeKeys = current.search.pendingLikeKeys - key,
+                            ),
+                            snackbarMessage = errorMessageFor(
+                                error,
+                                "Не удалось добавить трек в избранное.",
+                            ),
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun onDislike(track: Track) {
@@ -1747,6 +1880,12 @@ class AppViewModel(
                 val detail = musicRepository.playlist(id)
                 _uiState.update { state ->
                     if (state.playlists.detailPlaylistId != id) return@update state
+                    val playlistKeys = detail.tracks.flatMap { item ->
+                        listOf(
+                            item.track.downloadKey,
+                            item.track.downloadSourceKey,
+                        )
+                    }.toSet()
                     val updatedItems = state.playlists.items.map { item ->
                         if (item.id == id) {
                             item.copy(
@@ -1761,6 +1900,7 @@ class AppViewModel(
                         }
                     }
                     state.copy(
+                        playlistTrackKeys = state.playlistTrackKeys + playlistKeys,
                         playlists = state.playlists.copy(
                             items = updatedItems,
                             selectedPlaylist = detail,
@@ -1940,6 +2080,10 @@ class AppViewModel(
                     }
                     val selected = current.playlists.selectedPlaylist
                     current.copy(
+                        playlistTrackKeys = current.playlistTrackKeys + listOf(
+                            canonicalTrack.downloadKey,
+                            canonicalTrack.downloadSourceKey,
+                        ),
                         playlists = current.playlists.copy(
                             items = updatedItems,
                             selectedPlaylist = if (selected?.id == playlist.id) {
@@ -2102,6 +2246,11 @@ class AppViewModel(
 
     fun dismissSnackbar() {
         _uiState.update { it.copy(snackbarMessage = null) }
+    }
+
+    override fun onCleared() {
+        PlaybackNavigationDispatcher.registerToggleLike(null)
+        super.onCleared()
     }
 
     companion object {

@@ -14,8 +14,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -72,6 +75,9 @@ fun TrackRow(
     onAddToPlaylist: (() -> Unit)? = null,
     download: TrackDownload? = null,
     onDownloadClick: (() -> Unit)? = null,
+    isLiked: Boolean = false,
+    likePending: Boolean = false,
+    onToggleLike: (() -> Unit)? = null,
 ) {
     val title = track.title.ifBlank { "Без названия" }
     val artist = track.artist.ifBlank { "Неизвестный исполнитель" }
@@ -153,6 +159,37 @@ fun TrackRow(
                 download = download,
                 onClick = onDownloadClick,
             )
+        }
+        if (onToggleLike != null) {
+            IconButton(
+                onClick = onToggleLike,
+                enabled = !likePending,
+            ) {
+                if (likePending) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isLiked) {
+                            Icons.Rounded.Favorite
+                        } else {
+                            Icons.Rounded.FavoriteBorder
+                        },
+                        contentDescription = if (isLiked) {
+                            "Убрать из понравившихся"
+                        } else {
+                            "Добавить в понравившиеся"
+                        },
+                        tint = if (isLiked) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+            }
         }
         if (onAddToPlaylist != null) {
             Spacer(Modifier.width(2.dp))

@@ -11,6 +11,8 @@ import app.music.domain.ProxyType
 import app.music.domain.RecommendationItem
 import app.music.domain.Track
 import app.music.domain.User
+import app.music.domain.downloadKey
+import app.music.domain.downloadSourceKey
 import app.music.navigation.AppDestination
 
 enum class AuthMode {
@@ -53,6 +55,7 @@ data class SearchUiState(
     val isLoading: Boolean = false,
     val hasSearched: Boolean = false,
     val results: List<Track> = emptyList(),
+    val pendingLikeKeys: Set<String> = emptySet(),
     val error: String? = null,
 )
 
@@ -154,6 +157,7 @@ data class AppUiState(
     val lyrics: LyricsUiState = LyricsUiState(),
     val admin: AdminUiState = AdminUiState(),
     val downloads: DownloadsState = DownloadsState(),
+    val playlistTrackKeys: Set<String> = emptySet(),
     val playback: PlaybackState = PlaybackState(),
     val reactions: Map<String, Int> = emptyMap(),
     val pendingReactionIds: Set<String> = emptySet(),
@@ -174,4 +178,34 @@ data class AppUiState(
 
     fun isReactionPending(trackId: String?): Boolean =
         trackId != null && trackId in pendingReactionIds
+
+    fun isTrackLiked(track: Track): Boolean {
+        val trackId = track.id?.takeIf(String::isNotBlank)
+        if (trackId != null) {
+            return reactionFor(trackId) == 1
+        }
+        val sourceKey = track.downloadSourceKey
+        val favorite = favorites.items.firstOrNull {
+            it.downloadSourceKey == sourceKey
+        }
+        return favorite?.id?.takeIf(String::isNotBlank)?.let {
+            reactionFor(it) == 1
+        } == true
+    }
+
+    fun isTrackLikePending(track: Track): Boolean {
+        if (track.downloadSourceKey in search.pendingLikeKeys) return true
+        val trackId = track.id?.takeIf(String::isNotBlank)
+        if (trackId != null && isReactionPending(trackId)) return true
+        val sourceKey = track.downloadSourceKey
+        val favorite = favorites.items.firstOrNull {
+            it.downloadSourceKey == sourceKey
+        }
+        return favorite?.id?.let(::isReactionPending) == true
+    }
+
+    fun canDownloadTrack(track: Track): Boolean =
+        isTrackLiked(track) ||
+            track.downloadKey in playlistTrackKeys ||
+            track.downloadSourceKey in playlistTrackKeys
 }

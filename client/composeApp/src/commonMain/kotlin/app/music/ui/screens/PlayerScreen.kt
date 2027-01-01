@@ -109,10 +109,12 @@ fun PlayerScreen(
                 },
                 actions = {
                     track?.let { currentTrack ->
-                        TrackDownloadButton(
-                            download = uiState.downloads.downloadFor(currentTrack),
-                            onClick = { viewModel.toggleTrackDownload(currentTrack) },
-                        )
+                        if (uiState.canDownloadTrack(currentTrack)) {
+                            TrackDownloadButton(
+                                download = uiState.downloads.downloadFor(currentTrack),
+                                onClick = { viewModel.toggleTrackDownload(currentTrack) },
+                            )
+                        }
                     }
                 },
             )

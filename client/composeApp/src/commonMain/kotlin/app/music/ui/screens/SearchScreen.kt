@@ -139,8 +139,9 @@ fun SearchScreen(
                             onClick = { viewModel.playTrack(track, search.results) },
                             isCurrent = currentKey != null && track.playbackKey == currentKey,
                             onAddToPlaylist = { viewModel.openAddToPlaylist(track) },
-                            download = uiState.downloads.downloadFor(track),
-                            onDownloadClick = { viewModel.toggleTrackDownload(track) },
+                            isLiked = uiState.isTrackLiked(track),
+                            likePending = uiState.isTrackLikePending(track),
+                            onToggleLike = { viewModel.toggleSearchTrackLike(track) },
                         )
                     }
                 }

@@ -38,7 +38,6 @@ import app.music.ui.AppUiState
 import app.music.ui.AppViewModel
 import app.music.ui.components.InlineNoticeBanner
 import app.music.ui.components.TrackCover
-import app.music.ui.components.TrackDownloadButton
 import app.music.ui.components.TrackRow
 
 @Composable
@@ -215,10 +214,6 @@ fun WaveScreen(
                                     )
                                 }
                             }
-                            TrackDownloadButton(
-                                download = uiState.downloads.downloadFor(currentTrack),
-                                onClick = { viewModel.toggleTrackDownload(currentTrack) },
-                            )
                         }
                     }
                 }
@@ -265,8 +260,6 @@ fun WaveScreen(
             TrackRow(
                 track = item.track,
                 isCurrent = currentKey != null && item.track.playbackKey == currentKey,
-                download = uiState.downloads.downloadFor(item.track),
-                onDownloadClick = { viewModel.toggleTrackDownload(item.track) },
             )
         }
 
