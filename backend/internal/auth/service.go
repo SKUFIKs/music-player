@@ -70,6 +70,7 @@ func NewService(
 
 // Register creates a new user with a refresh token and returns an active session.
 func (s *Service) Register(ctx context.Context, input RegisterInput) (Session, error) {
+	inviteCode := NormalizeInviteCode(input.InviteCode)
 	var problems []string
 	if strings.TrimSpace(input.Username) == "" {
 		problems = append(problems, "username is required")
@@ -77,7 +78,7 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (Session, e
 	if strings.TrimSpace(input.Password) == "" {
 		problems = append(problems, "password is required")
 	}
-	if strings.TrimSpace(input.InviteCode) == "" {
+	if inviteCode == "" {
 		problems = append(problems, "invite_code is required")
 	}
 	if len(input.Username) > maxUsernameLength {
@@ -86,7 +87,7 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (Session, e
 	if len(input.Password) > maxPasswordLength {
 		problems = append(problems, fmt.Sprintf("password must be at most %d characters", maxPasswordLength))
 	}
-	if len(input.InviteCode) > maxInviteCodeLength {
+	if len(inviteCode) > maxInviteCodeLength {
 		problems = append(problems, fmt.Sprintf("invite_code must be at most %d characters", maxInviteCodeLength))
 	}
 	if len(input.DeviceName) > maxDeviceNameLength {
@@ -99,7 +100,7 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (Session, e
 	deviceName := normalizeDeviceName(input.DeviceName)
 	now := s.currentTime()
 
-	if err := s.repo.CheckInvite(ctx, input.InviteCode, now); err != nil {
+	if err := s.repo.CheckInvite(ctx, inviteCode, now); err != nil {
 		return Session{}, err
 	}
 
@@ -136,7 +137,7 @@ func (s *Service) Register(ctx context.Context, input RegisterInput) (Session, e
 		UserID:       userID,
 		Username:     input.Username,
 		PasswordHash: passwordHash,
-		InviteCode:   input.InviteCode,
+		InviteCode:   inviteCode,
 		RefreshToken: refreshToken,
 		Now:          now,
 	})

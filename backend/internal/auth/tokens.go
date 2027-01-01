@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -19,6 +20,7 @@ import (
 const (
 	refreshTokenEntropyBytes = 32
 	inviteCodeEntropyBytes   = 16
+	inviteCodePrefix         = "INV-"
 )
 
 type accessTokenClaims struct {
@@ -121,5 +123,44 @@ func generateInviteCode(r io.Reader) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return "INV-" + hex.EncodeToString(randomBytes), nil
+	return inviteCodePrefix + hex.EncodeToString(randomBytes), nil
+}
+
+// NormalizeInviteCode removes whitespace/invisible formatting characters that
+// commonly arrive when a code is copied from a chat or admin panel, and
+// canonicalizes the fixed-size hex format to "INV-" plus lowercase hex.
+// Legacy mixed-case codes are preserved after trimming.
+func NormalizeInviteCode(raw string) string {
+	var cleaned strings.Builder
+	cleaned.Grow(len(raw))
+	for _, r := range raw {
+		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cc, r) {
+			continue
+		}
+		cleaned.WriteRune(r)
+	}
+	code := cleaned.String()
+	const hexInviteLength = len(inviteCodePrefix) + inviteCodeEntropyBytes*2
+	if len(code) != hexInviteLength ||
+		!strings.EqualFold(code[:len(inviteCodePrefix)], inviteCodePrefix) {
+		return code
+	}
+	suffix := code[len(inviteCodePrefix):]
+	if !isASCIIHex(suffix) {
+		return code
+	}
+	return inviteCodePrefix + strings.ToLower(suffix)
+}
+
+func isASCIIHex(value string) bool {
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c >= '0' && c <= '9') ||
+			(c >= 'a' && c <= 'f') ||
+			(c >= 'A' && c <= 'F') {
+			continue
+		}
+		return false
+	}
+	return true
 }

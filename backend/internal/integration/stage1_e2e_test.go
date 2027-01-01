@@ -423,7 +423,8 @@ func TestStage1AuthLifecycleAndInvites(t *testing.T) {
 		t.Errorf("invite expires in %.2f hours, want about 72", hours)
 	}
 
-	bob, bobAuth := env.register("bob", invite.Code)
+	pastedInvite := "  inv-" + strings.ToUpper(strings.TrimPrefix(invite.Code, "INV-")) + "\u200b\n"
+	bob, bobAuth := env.register("bob", pastedInvite)
 	if bobAuth.User.Role != "user" {
 		t.Fatalf("second user role = %q, want user", bobAuth.User.Role)
 	}
