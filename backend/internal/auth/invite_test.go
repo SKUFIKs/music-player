@@ -25,6 +25,16 @@ func TestNormalizeInviteCode(t *testing.T) {
 			want: "INV-6f51b1cde6ff9b415f246e4bc726ff7c",
 		},
 		{
+			name: "cyrillic lookalike in hex suffix",
+			raw:  "INV-d\u04413291d77879712b7758367b3a99637b",
+			want: "INV-dc3291d77879712b7758367b3a99637b",
+		},
+		{
+			name: "latin lookalike digits normalized",
+			raw:  "INV-dc3291d77879712b7758367b3a99637O",
+			want: "INV-dc3291d77879712b7758367b3a996370",
+		},
+		{
 			name: "legacy mixed case preserved",
 			raw:  " \u200bINV-fhjiZ67NkxRotqjNRpfW9EQf\n",
 			want: "INV-fhjiZ67NkxRotqjNRpfW9EQf",

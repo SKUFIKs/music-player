@@ -137,7 +137,7 @@ func NormalizeInviteCode(raw string) string {
 		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Cc, r) {
 			continue
 		}
-		cleaned.WriteRune(r)
+		cleaned.WriteRune(inviteConfusableASCII(r))
 	}
 	code := cleaned.String()
 	const hexInviteLength = len(inviteCodePrefix) + inviteCodeEntropyBytes*2
@@ -146,21 +146,69 @@ func NormalizeInviteCode(raw string) string {
 		return code
 	}
 	suffix := code[len(inviteCodePrefix):]
-	if !isASCIIHex(suffix) {
+	canonicalSuffix, ok := canonicalHexInviteSuffix(suffix)
+	if !ok {
 		return code
 	}
-	return inviteCodePrefix + strings.ToLower(suffix)
+	return inviteCodePrefix + canonicalSuffix
 }
 
-func isASCIIHex(value string) bool {
-	for i := 0; i < len(value); i++ {
-		c := value[i]
-		if (c >= '0' && c <= '9') ||
-			(c >= 'a' && c <= 'f') ||
-			(c >= 'A' && c <= 'F') {
-			continue
+func canonicalHexInviteSuffix(value string) (string, bool) {
+	var builder strings.Builder
+	builder.Grow(len(value))
+	for _, r := range value {
+		switch r {
+		case 'O', 'o':
+			r = '0'
+		case 'I', 'i', 'l', 'L':
+			r = '1'
 		}
-		return false
+		if r >= 'A' && r <= 'F' {
+			r += 'a' - 'A'
+		}
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			return "", false
+		}
+		builder.WriteRune(r)
 	}
-	return true
+	return builder.String(), true
+}
+
+func inviteConfusableASCII(r rune) rune {
+	switch r {
+	case '\u0410', '\u0430': // А/а
+		return 'A'
+	case '\u0412', '\u0432': // В/в
+		return 'B'
+	case '\u0421', '\u0441': // С/с
+		return 'C'
+	case '\u0415', '\u0435': // Е/е
+		return 'E'
+	case '\u041a', '\u043a': // К/к
+		return 'K'
+	case '\u041c', '\u043c': // М/м
+		return 'M'
+	case '\u041d', '\u043d': // Н/н
+		return 'H'
+	case '\u041e', '\u043e': // О/о
+		return 'O'
+	case '\u0420', '\u0440': // Р/р
+		return 'P'
+	case '\u0422', '\u0442': // Т/т
+		return 'T'
+	case '\u0423', '\u0443': // У/у
+		return 'Y'
+	case '\u0425', '\u0445': // Х/х
+		return 'X'
+	case '\u0406', '\u0456': // І/і
+		return 'I'
+	case '\u0408', '\u0458': // Ј/ј
+		return 'J'
+	case '\u0417', '\u0437': // З/з
+		return '3'
+	case '\u0411', '\u0431': // Б/б
+		return '6'
+	default:
+		return r
+	}
 }
