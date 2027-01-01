@@ -50,4 +50,57 @@ class DownloadRangeTest {
         assertFalse(isTrackSizeWithinLimit(MAX_TRACK_DOWNLOAD_BYTES + 1L))
         assertFalse(isTrackSizeWithinLimit(-1L))
     }
+
+    @Test
+    fun retriesOnlyTransientHttpStatuses() {
+        assertTrue(isRetryableDownloadStatus(401))
+        assertTrue(isRetryableDownloadStatus(408))
+        assertTrue(isRetryableDownloadStatus(429))
+        assertTrue(isRetryableDownloadStatus(500))
+        assertTrue(isRetryableDownloadStatus(502))
+        assertTrue(isRetryableDownloadStatus(599))
+        assertFalse(isRetryableDownloadStatus(400))
+        assertFalse(isRetryableDownloadStatus(403))
+        assertFalse(isRetryableDownloadStatus(404))
+        assertFalse(isRetryableDownloadStatus(410))
+    }
+
+    @Test
+    fun chunkRetryBackoffGrowsAndIsBounded() {
+        assertEquals(500L, chunkRetryDelayMs(1, jitterFraction = 0.0))
+        assertEquals(1_000L, chunkRetryDelayMs(2, jitterFraction = 0.0))
+        assertEquals(2_000L, chunkRetryDelayMs(3, jitterFraction = 0.0))
+        assertEquals(4_000L, chunkRetryDelayMs(4, jitterFraction = 0.0))
+        assertEquals(4_000L, chunkRetryDelayMs(10, jitterFraction = 0.0))
+        assertEquals(400L, chunkRetryDelayMs(1, jitterFraction = -0.2))
+        assertEquals(600L, chunkRetryDelayMs(1, jitterFraction = 0.2))
+    }
+
+    @Test
+    fun resumesPartialChunkAtTheNextByteOffset() {
+        val partial = DownloadedChunk(
+            bytesWritten = 200_000,
+            contentRangeStart = 0,
+            totalBytes = 2_000_000,
+            mimeType = "audio/webm",
+            complete = false,
+        )
+        val remainder = DownloadedChunk(
+            bytesWritten = 324_288,
+            contentRangeStart = 200_000,
+            totalBytes = 2_000_000,
+            mimeType = "audio/webm",
+            complete = true,
+        )
+        val merged = mergeDownloadedChunks(partial, remainder)
+        assertEquals(524_288, merged.bytesWritten)
+        assertEquals(0, merged.contentRangeStart)
+        assertEquals(2_000_000, merged.totalBytes)
+        assertTrue(merged.complete)
+    }
+
+    @Test
+    fun limitsChunkAttemptsForTransientFailures() {
+        assertEquals(4, CHUNK_MAX_ATTEMPTS)
+    }
 }

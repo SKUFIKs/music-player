@@ -32,6 +32,16 @@ func (m *fakeMetrics) value() int {
 	return m.count
 }
 
+func withFastStreamRetries(client *Client) {
+	client.streamRetryDelays = []time.Duration{
+		time.Millisecond,
+		time.Millisecond,
+		time.Millisecond,
+		time.Millisecond,
+		time.Millisecond,
+	}
+}
+
 const searchFixture = `{
   "contents": {
     "tabbedSearchResultsRenderer": {
@@ -183,7 +193,7 @@ func TestResolveAudioStreamSelectsPreferredFormatAndCaches(t *testing.T) {
 
 	contextMap, _ := captured["context"].(map[string]any)
 	clientMap, _ := contextMap["client"].(map[string]any)
-	if clientMap["clientName"] != "ANDROID_VR" || clientMap["clientVersion"] != "1.56.21" ||
+	if clientMap["clientName"] != "IOS" || clientMap["clientVersion"] != "20.10.4" ||
 		clientMap["hl"] != "en" || clientMap["gl"] != "US" {
 		t.Errorf("player client context = %+v", clientMap)
 	}
@@ -252,7 +262,7 @@ func TestOpenAudioStreamForwardsRangeAndRelays206(t *testing.T) {
 	}
 }
 
-func TestOpenAudioStreamRetriesOnceAfter403WithFreshResolve(t *testing.T) {
+func TestOpenAudioStreamRetriesAfter403WithFreshResolve(t *testing.T) {
 	var playerCalls atomic.Int32
 	var mediaCalls atomic.Int32
 	mediaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -299,6 +309,7 @@ func TestOpenAudioStreamRetriesOnceAfter403WithFreshResolve(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient() error = %v", err)
 	}
+	withFastStreamRetries(client)
 	stream, err := client.OpenAudioStream(context.Background(), "lYBUbBu4W08", "")
 	if err != nil {
 		t.Fatalf("OpenAudioStream() error = %v", err)
@@ -330,12 +341,75 @@ func TestOpenAudioStreamRetriesOnceAfter403WithFreshResolve(t *testing.T) {
 	}
 }
 
-func TestOpenAudioStreamCountsErrorAfterSecond403(t *testing.T) {
+func TestOpenAudioStreamRecoversAfterSeveral403Retries(t *testing.T) {
+	var playerCalls atomic.Int32
+	var mediaCalls atomic.Int32
 	mediaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mediaCalls.Add(1) <= 3 {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if got := r.Header.Get("Range"); got != "bytes=1048576-1572863" {
+			t.Errorf("Range = %q, want bounded range", got)
+		}
+		w.Header().Set("Content-Type", "audio/webm")
+		_, _ = io.WriteString(w, "recovered-after-403")
+	}))
+	defer mediaServer.Close()
+
+	playerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := playerCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{
+		  "playabilityStatus": {"status": "OK"},
+		  "streamingData": {"adaptiveFormats": [
+		    {"itag": 251, "url": "%s/media/attempt-%d", "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 160}
+		  ]}
+		}`, mediaServer.URL, call)
+	}))
+	defer playerServer.Close()
+
+	metrics := &fakeMetrics{}
+	client, err := NewClient(Config{
+		MusicBaseURL:  playerServer.URL,
+		PlayerBaseURL: playerServer.URL,
+		Metrics:       metrics,
+	})
+	if err != nil {
+		t.Fatalf("NewClient() error = %v", err)
+	}
+	withFastStreamRetries(client)
+	stream, err := client.OpenAudioStream(
+		context.Background(),
+		"lYBUbBu4W08",
+		"bytes=1048576-1572863",
+	)
+	if err != nil {
+		t.Fatalf("OpenAudioStream() error = %v", err)
+	}
+	defer stream.Body.Close()
+	body, _ := io.ReadAll(stream.Body)
+	if string(body) != "recovered-after-403" {
+		t.Fatalf("body = %q, want recovered-after-403", body)
+	}
+	if mediaCalls.Load() != 4 || playerCalls.Load() != 4 {
+		t.Fatalf("calls media/player = %d/%d, want 4/4", mediaCalls.Load(), playerCalls.Load())
+	}
+	if metrics.value() != 0 {
+		t.Fatalf("resolve errors = %d, want 0", metrics.value())
+	}
+}
+
+func TestOpenAudioStreamExhausts403RetriesAndCountsError(t *testing.T) {
+	var playerCalls atomic.Int32
+	var mediaCalls atomic.Int32
+	mediaServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mediaCalls.Add(1)
 		w.WriteHeader(http.StatusGone)
 	}))
 	defer mediaServer.Close()
 	playerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		playerCalls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{
 		  "playabilityStatus": {"status": "OK"},
@@ -355,10 +429,20 @@ func TestOpenAudioStreamCountsErrorAfterSecond403(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient() error = %v", err)
 	}
+	withFastStreamRetries(client)
 	_, err = client.OpenAudioStream(context.Background(), "lYBUbBu4W08", "")
 	var upstream *UpstreamError
 	if !errors.As(err, &upstream) || upstream.StatusCode != http.StatusGone {
 		t.Fatalf("OpenAudioStream() error = %v, want UpstreamError 410", err)
+	}
+	if int(mediaCalls.Load()) != maxStreamAttempts || int(playerCalls.Load()) != maxStreamAttempts {
+		t.Fatalf(
+			"calls media/player = %d/%d, want %d/%d",
+			mediaCalls.Load(),
+			playerCalls.Load(),
+			maxStreamAttempts,
+			maxStreamAttempts,
+		)
 	}
 	if metrics.value() != 1 {
 		t.Fatalf("resolve errors = %d, want 1", metrics.value())
@@ -400,6 +484,7 @@ func TestOpenAudioStreamRetriesTransient502AndRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewClient() error = %v", err)
 	}
+	withFastStreamRetries(client)
 	stream, err := client.OpenAudioStream(context.Background(), "lYBUbBu4W08", "bytes=100-199")
 	if err != nil {
 		t.Fatalf("OpenAudioStream() error = %v", err)
@@ -489,7 +574,7 @@ func TestResolveAudioStreamReportsPlayabilityError(t *testing.T) {
 	}
 }
 
-func TestResolveAudioStreamFallsBackToIOSWhenAndroidVRIsBlocked(t *testing.T) {
+func TestResolveAudioStreamFallsBackToAndroidVRWhenIOSIsBlocked(t *testing.T) {
 	var androidCalls, iosCalls atomic.Int32
 	var baseURL string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -505,11 +590,11 @@ func TestResolveAudioStreamFallsBackToIOSWhenAndroidVRIsBlocked(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch payload.Context.Client.ClientName {
-		case "ANDROID_VR":
-			androidCalls.Add(1)
-			_, _ = io.WriteString(w, `{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}`)
 		case "IOS":
 			iosCalls.Add(1)
+			_, _ = io.WriteString(w, `{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}`)
+		case "ANDROID_VR":
+			androidCalls.Add(1)
 			_, _ = fmt.Fprintf(w, `{
 			  "playabilityStatus": {"status": "OK"},
 			  "streamingData": {"adaptiveFormats": [
@@ -541,10 +626,10 @@ func TestResolveAudioStreamFallsBackToIOSWhenAndroidVRIsBlocked(t *testing.T) {
 		t.Fatalf("player calls android/ios = %d/%d, want 1/1", androidCalls.Load(), iosCalls.Load())
 	}
 	if stream.Itag != 251 || stream.URL != server.URL+"/media/opus" {
-		t.Fatalf("stream = %+v, want IOS opus itag 251", stream)
+		t.Fatalf("stream = %+v, want ANDROID_VR opus itag 251", stream)
 	}
 	if metrics.value() != 0 {
-		t.Fatalf("resolve errors = %d, want 0 after IOS fallback success", metrics.value())
+		t.Fatalf("resolve errors = %d, want 0 after ANDROID_VR fallback success", metrics.value())
 	}
 
 	stream2, err := client.ResolveAudioStream(context.Background(), "H-394VBVvE0")
@@ -552,7 +637,7 @@ func TestResolveAudioStreamFallsBackToIOSWhenAndroidVRIsBlocked(t *testing.T) {
 		t.Fatalf("cached ResolveAudioStream() error = %v", err)
 	}
 	if stream2.URL != stream.URL || iosCalls.Load() != 1 {
-		t.Fatalf("cache did not reuse IOS stream: %+v", stream2)
+		t.Fatalf("cache did not reuse ANDROID_VR stream: %+v", stream2)
 	}
 }
 

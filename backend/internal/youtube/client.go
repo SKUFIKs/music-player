@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -41,6 +42,11 @@ const (
 	// googlevideo.com rejects empty/open-ended Range requests and intermittently
 	// returns 403 for large ranges. Relay bounded 512 KiB chunks instead.
 	streamChunkBytes = 512 << 10
+
+	maxStreamAttempts       = 6
+	resolveRetryBaseDelay   = 120 * time.Millisecond
+	defaultStreamRetryBase  = 300 * time.Millisecond
+	streamRetryBackoffLimit = 5 * time.Second
 )
 
 var (
@@ -77,10 +83,24 @@ type playerProfile struct {
 	client    innerTubeClient
 }
 
-// playerProfiles are tried in order. ANDROID_VR is the primary client; IOS is
-// a fallback for networks where YouTube answers ANDROID_VR with a bot check
-// (LOGIN_REQUIRED) but still serves IOS playback URLs.
+// playerProfiles are tried in order. IOS is the primary client because
+// ANDROID_VR currently answers many server IPs with LOGIN_REQUIRED; it remains
+// a fallback in case YouTube changes which client is accepted.
 var playerProfiles = []playerProfile{
+	{
+		clientID:  "5",
+		userAgent: iosUserAgent,
+		client: innerTubeClient{
+			ClientName:    "IOS",
+			ClientVersion: "20.10.4",
+			HL:            "en",
+			GL:            "US",
+			DeviceMake:    "Apple",
+			DeviceModel:   "iPhone16,2",
+			OSName:        "iPhone",
+			OSVersion:     "18.3.2.22D82",
+		},
+	},
 	{
 		clientID:  "28",
 		userAgent: androidVRUserAgent,
@@ -94,20 +114,6 @@ var playerProfiles = []playerProfile{
 			AndroidSDKVersion: 32,
 			OSName:            "Android",
 			OSVersion:         "12",
-		},
-	},
-	{
-		clientID:  "5",
-		userAgent: iosUserAgent,
-		client: innerTubeClient{
-			ClientName:    "IOS",
-			ClientVersion: "20.10.4",
-			HL:            "en",
-			GL:            "US",
-			DeviceMake:    "Apple",
-			DeviceModel:   "iPhone16,2",
-			OSName:        "iPhone",
-			OSVersion:     "18.3.2.22D82",
 		},
 	},
 }
@@ -183,6 +189,8 @@ type Client struct {
 	metrics       Metrics
 	logger        *slog.Logger
 
+	streamRetryDelays []time.Duration
+
 	mu    sync.Mutex
 	cache map[string]cachedStream
 }
@@ -235,6 +243,13 @@ func NewClient(cfg Config) (*Client, error) {
 		metrics:       cfg.Metrics,
 		logger:        logger,
 		cache:         make(map[string]cachedStream),
+		streamRetryDelays: []time.Duration{
+			defaultStreamRetryBase,
+			600 * time.Millisecond,
+			1200 * time.Millisecond,
+			2400 * time.Millisecond,
+			4000 * time.Millisecond,
+		},
 	}, nil
 }
 
@@ -668,10 +683,11 @@ func (c *Client) fetchPlayerWithProfile(
 }
 
 // OpenAudioStream resolves the stream and performs the upstream GET with the
-// client's Range header. A 403/410 from googlevideo.com invalidates the cached
-// URL and triggers exactly one fresh player resolve. Transient 429/5xx and
-// transport failures are retried with bounded backoff because concurrent seek
-// chunks can briefly hit googlevideo rate/availability limits.
+// client's Range header. googlevideo.com can temporarily answer individual
+// bounded ranges with 403/410 even for freshly resolved URLs, so those
+// responses invalidate the cache and retry with a fresh player resolve and
+// exponential backoff. Transient 429/5xx and transport failures reuse the
+// current URL with the same bounded backoff.
 func (c *Client) OpenAudioStream(
 	ctx context.Context,
 	videoID string,
@@ -686,13 +702,20 @@ func (c *Client) OpenAudioStream(
 		return nil, err
 	}
 
-	const maxAttempts = 4
-	refreshed := false
+	needsFreshResolve := false
 	var lastErr error
-	for attempt := 1; attempt <= maxAttempts; attempt++ {
+	for attempt := 1; attempt <= maxStreamAttempts; attempt++ {
 		if attempt > 1 {
-			if backoffErr := waitBackoff(ctx, streamRetryDelay(attempt)); backoffErr != nil {
+			if backoffErr := waitBackoff(ctx, c.streamRetryDelay(attempt)); backoffErr != nil {
 				return nil, backoffErr
+			}
+			if needsFreshResolve {
+				fresh, resolveErr := c.resolveStreamWithRetry(ctx, trimmed)
+				if resolveErr != nil {
+					return nil, resolveErr
+				}
+				stream = fresh
+				needsFreshResolve = false
 			}
 		}
 		resp, doErr := c.doUpstream(ctx, stream, rangeHeader)
@@ -701,7 +724,7 @@ func (c *Client) OpenAudioStream(
 				return nil, ctx.Err()
 			}
 			lastErr = doErr
-			if attempt < maxAttempts {
+			if attempt < maxStreamAttempts {
 				continue
 			}
 			break
@@ -716,20 +739,15 @@ func (c *Client) OpenAudioStream(
 		lastErr = &UpstreamError{Operation: "stream", StatusCode: status, Message: body}
 
 		if status == http.StatusForbidden || status == http.StatusGone {
-			if refreshed {
+			c.invalidate(trimmed)
+			needsFreshResolve = true
+			if attempt == maxStreamAttempts {
 				break
 			}
-			c.invalidate(trimmed)
-			fresh, resolveErr := c.resolveStreamWithRetry(ctx, trimmed)
-			if resolveErr != nil {
-				return nil, resolveErr
-			}
-			stream = fresh
-			refreshed = true
 			continue
 		}
 
-		if !isRetryableStreamStatus(status) || attempt == maxAttempts {
+		if !isRetryableStreamStatus(status) || attempt == maxStreamAttempts {
 			break
 		}
 	}
@@ -759,7 +777,7 @@ func (c *Client) resolveStreamWithRetry(
 		if attempt >= maxAttempts || !isRetryableResolveError(err) {
 			break
 		}
-		if backoffErr := waitBackoff(ctx, 120*time.Millisecond); backoffErr != nil {
+		if backoffErr := waitBackoff(ctx, resolveRetryBaseDelay); backoffErr != nil {
 			return AudioStream{}, backoffErr
 		}
 	}
@@ -801,17 +819,41 @@ func isRetryableResolveError(err error) bool {
 	return true
 }
 
-func streamRetryDelay(attempt int) time.Duration {
-	switch attempt {
-	case 2:
-		return 150 * time.Millisecond
-	case 3:
-		return 350 * time.Millisecond
-	case 4:
-		return 750 * time.Millisecond
-	default:
-		return time.Second
+func (c *Client) streamRetryDelay(attempt int) time.Duration {
+	index := attempt - 2
+	var delay time.Duration
+	if index >= 0 && index < len(c.streamRetryDelays) {
+		delay = c.streamRetryDelays[index]
+	} else if len(c.streamRetryDelays) > 0 {
+		delay = c.streamRetryDelays[len(c.streamRetryDelays)-1]
+	} else {
+		exponent := attempt - 2
+		if exponent < 0 {
+			exponent = 0
+		}
+		if exponent > 4 {
+			exponent = 4
+		}
+		delay = defaultStreamRetryBase << exponent
 	}
+	if delay > streamRetryBackoffLimit {
+		delay = streamRetryBackoffLimit
+	}
+	if delay < 10*time.Millisecond {
+		return delay
+	}
+	// ±20% jitter prevents concurrent chunk retries from hammering the same
+	// googlevideo edge in lockstep.
+	span := int64(delay) / 5
+	if span <= 0 {
+		return delay
+	}
+	offset := rand.Int64N(span*2+1) - span
+	jittered := delay + time.Duration(offset)
+	if jittered < 0 {
+		return 0
+	}
+	return jittered
 }
 
 func waitBackoff(ctx context.Context, delay time.Duration) error {

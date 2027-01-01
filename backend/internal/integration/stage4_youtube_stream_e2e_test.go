@@ -122,8 +122,8 @@ func TestStage4YouTubeSearchAndStreamRelayE2E(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 				t.Errorf("decode player payload: %v", err)
 			}
-			if payload.Context.Client.ClientName != "ANDROID_VR" ||
-				payload.Context.Client.ClientVersion != "1.56.21" ||
+			if payload.Context.Client.ClientName != "IOS" ||
+				payload.Context.Client.ClientVersion != "20.10.4" ||
 				payload.Context.Client.HL != "en" ||
 				payload.Context.Client.GL != "US" {
 				t.Errorf("unexpected player client context: %+v", payload.Context.Client)

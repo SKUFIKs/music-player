@@ -24,6 +24,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -580,7 +581,7 @@ class AndroidTrackDownloadManager(
                 if (offset == totalBytes) {
                     return mimeType ?: DEFAULT_MIME_TYPE
                 }
-            } else if (chunk.contentRangeStart == null) {
+            } else if (chunk.complete && chunk.contentRangeStart == null) {
                 return mimeType ?: DEFAULT_MIME_TYPE
             }
         }
@@ -594,36 +595,58 @@ class AndroidTrackDownloadManager(
         expectedOffset: Long,
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit,
     ): DownloadedChunk {
-        var lastError: Throwable? = null
-        for (attempt in 1..CHUNK_MAX_ATTEMPTS) {
+        var currentOffset = expectedOffset
+        var currentRangeHeader = rangeHeader
+        var accumulated: DownloadedChunk? = null
+        var attempt = 1
+        while (true) {
             try {
-                return downloadChunk(
+                val chunk = downloadChunk(
                     url = url,
-                    rangeHeader = rangeHeader,
+                    rangeHeader = currentRangeHeader,
                     destination = destination,
-                    expectedOffset = expectedOffset,
+                    expectedOffset = currentOffset,
                     onProgress = onProgress,
                 )
+                return mergeDownloadedChunks(accumulated, chunk)
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (partial: PartialDownloadException) {
+                val combined = mergeDownloadedChunks(accumulated, partial.chunk)
+                accumulated = combined
+                currentOffset += partial.chunk.bytesWritten
+                val total = combined.totalBytes
+                if (total != null && currentOffset == total) {
+                    return combined.copy(complete = true)
+                }
+                if (attempt >= CHUNK_MAX_ATTEMPTS) {
+                    if (combined.bytesWritten > 0L) {
+                        return combined
+                    }
+                    throw partial
+                }
+                attempt++
+                currentRangeHeader = "bytes=$currentOffset-"
             } catch (error: Throwable) {
-                lastError = error
                 if (attempt >= CHUNK_MAX_ATTEMPTS || !isRetryableDownloadError(error)) {
+                    if (accumulated != null &&
+                        accumulated.bytesWritten > 0L &&
+                        isRetryableDownloadError(error)
+                    ) {
+                        return accumulated
+                    }
                     throw error
                 }
-                delay(CHUNK_RETRY_BASE_DELAY_MS * attempt)
+                delay(chunkRetryDelayMs(attempt))
+                attempt++
             }
         }
-        throw lastError ?: IOException("Не удалось загрузить фрагмент аудиофайла")
     }
 
     private fun isRetryableDownloadError(error: Throwable): Boolean = when (error) {
         is DownloadSizeLimitException -> false
 
-        is DownloadHttpException -> error.statusCode == 401 ||
-            error.statusCode == 408 ||
-            error.statusCode == 429 ||
-            error.statusCode in 500..599
+        is DownloadHttpException -> isRetryableDownloadStatus(error.statusCode)
 
         is IOException -> true
         else -> false
@@ -719,7 +742,27 @@ class AndroidTrackDownloadManager(
                                         if (continuation.isCancelled) {
                                             throw CancellationException("Загрузка отменена")
                                         }
-                                        val read = input.read(buffer)
+                                        val read = try {
+                                            input.read(buffer)
+                                        } catch (error: IOException) {
+                                            if (continuation.isCancelled || !continuation.isActive) {
+                                                throw CancellationException("Загрузка отменена")
+                                            }
+                                            if (written > 0L) {
+                                                onProgress(expectedOffset + written, total)
+                                                throw PartialDownloadException(
+                                                    cause = error,
+                                                    chunk = DownloadedChunk(
+                                                        bytesWritten = written,
+                                                        contentRangeStart = contentRange?.start,
+                                                        totalBytes = total,
+                                                        mimeType = contentType,
+                                                        complete = false,
+                                                    ),
+                                                )
+                                            }
+                                            throw error
+                                        }
                                         if (read == -1) break
                                         if (read == 0) continue
                                         output.write(buffer, 0, read)
@@ -987,13 +1030,6 @@ class AndroidTrackDownloadManager(
         else -> error.message?.takeIf(String::isNotBlank) ?: "Не удалось скачать трек"
     }
 
-    private data class DownloadedChunk(
-        val bytesWritten: Long,
-        val contentRangeStart: Long?,
-        val totalBytes: Long?,
-        val mimeType: String,
-    )
-
     private class DownloadHandle(
         val trackId: String?,
         val sourceKey: String,
@@ -1008,6 +1044,11 @@ class AndroidTrackDownloadManager(
     private class DownloadSizeLimitException :
         IOException("Размер аудиофайла превышает допустимый лимит")
 
+    private class PartialDownloadException(
+        cause: IOException,
+        val chunk: DownloadedChunk,
+    ) : IOException(cause.message, cause)
+
     private companion object {
         const val DOWNLOADS_DIR_NAME = "audio_downloads"
         const val KEY_LIKED_SONGS_ENABLED = "downloads.liked_songs.enabled"
@@ -1015,8 +1056,6 @@ class AndroidTrackDownloadManager(
         const val DEFAULT_MIME_TYPE = "audio/mp4"
         const val MAX_CONCURRENT_DOWNLOADS = 4
         const val MAX_DOWNLOAD_CHUNKS = 512
-        const val CHUNK_MAX_ATTEMPTS = 3
-        const val CHUNK_RETRY_BASE_DELAY_MS = 300L
         const val BUFFER_SIZE_BYTES = 64 * 1024
         const val PROGRESS_UPDATE_INTERVAL_MS = 200L
         const val MIN_FREE_SPACE_BYTES = 2L * 1024 * 1024
@@ -1025,6 +1064,57 @@ class AndroidTrackDownloadManager(
 
 private const val LEGACY_SINGLE_CHUNK_BYTES = 512L * 1024L
 internal const val MAX_TRACK_DOWNLOAD_BYTES = 256L * 1024L * 1024L
+internal const val CHUNK_MAX_ATTEMPTS = 4
+internal const val CHUNK_RETRY_BASE_DELAY_MS = 500L
+internal const val CHUNK_RETRY_MAX_DELAY_MS = 4000L
+
+internal data class DownloadedChunk(
+    val bytesWritten: Long,
+    val contentRangeStart: Long?,
+    val totalBytes: Long?,
+    val mimeType: String,
+    val complete: Boolean = true,
+)
+
+internal fun mergeDownloadedChunks(
+    accumulated: DownloadedChunk?,
+    next: DownloadedChunk,
+): DownloadedChunk {
+    if (accumulated == null) return next
+    val knownTotal = accumulated.totalBytes
+    if (knownTotal != null &&
+        next.totalBytes != null &&
+        knownTotal != next.totalBytes
+    ) {
+        throw IOException("Размер аудиофайла изменился во время загрузки")
+    }
+    return DownloadedChunk(
+        bytesWritten = accumulated.bytesWritten + next.bytesWritten,
+        contentRangeStart = accumulated.contentRangeStart ?: next.contentRangeStart,
+        totalBytes = knownTotal ?: next.totalBytes,
+        mimeType = next.mimeType,
+        complete = next.complete,
+    )
+}
+
+internal fun isRetryableDownloadStatus(statusCode: Int): Boolean =
+    statusCode == 401 ||
+        statusCode == 408 ||
+        statusCode == 429 ||
+        statusCode in 500..599
+
+internal fun chunkRetryDelayMs(
+    failedAttempt: Int,
+    jitterFraction: Double = Random.nextDouble(-0.2, 0.2),
+): Long {
+    val exponent = (failedAttempt - 1).coerceIn(0, 4)
+    val base = (CHUNK_RETRY_BASE_DELAY_MS shl exponent)
+        .coerceAtMost(CHUNK_RETRY_MAX_DELAY_MS)
+    val jitter = jitterFraction.coerceIn(-0.2, 0.2)
+    return (base * (1.0 + jitter))
+        .toLong()
+        .coerceAtLeast(0L)
+}
 
 internal fun isUsableDownloadedFileSize(sizeBytes: Long): Boolean =
     sizeBytes > 0L && sizeBytes != LEGACY_SINGLE_CHUNK_BYTES
