@@ -169,7 +169,7 @@ composeApp/src/
 На текущем окружении выполнены:
 
 - `compileDebugKotlinAndroid` — успешно;
-- `testDebugUnitTest` — 250 тестов, 0 падений;
+- `testDebugUnitTest` — 245 тестов, 0 падений;
 - `assembleDebug` — успешно, APK содержит `PlaybackService`, разрешения
   `INTERNET`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`,
   `POST_NOTIFICATIONS` и debug-конфигурацию cleartext.

@@ -121,6 +121,12 @@ It configures:
 - Dependabot alerts and security fixes;
 - secret scanning / push protection when supported by the repository plan.
 
+> GitHub Free for a **private** repository cannot enable tag rulesets,
+> deployment tag policies, environment required reviewers, or secret scanning.
+> The script creates the `debug` and `release` environments and sets everything
+> else that the plan permits. For full release protection either make the
+> repository public or upgrade the owner to GitHub Pro.
+
 ## Git error: `mismatched algorithms: client sha1; server sha256`
 
 This is a Git protocol error before any repository command runs. It means the
