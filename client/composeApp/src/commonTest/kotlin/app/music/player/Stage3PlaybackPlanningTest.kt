@@ -2,6 +2,8 @@ package app.music.player
 
 import app.music.domain.PROVIDER_SOUNDCLOUD
 import app.music.domain.PROVIDER_YT_MUSIC
+import app.music.domain.PlaybackState
+import app.music.domain.PlaybackStatus
 import app.music.domain.QueueItem
 import app.music.domain.RelatedTrack
 import app.music.domain.Track
@@ -60,6 +62,68 @@ class Stage3PlaybackPlanningTest {
         assertEquals(listOf(first, second), PlaybackQueuePlanner.append(listOf(first), listOf(second)))
         assertEquals(listOf(first), PlaybackQueuePlanner.append(listOf(first), emptyList()))
         assertEquals(listOf(second), PlaybackQueuePlanner.append(emptyList(), listOf(second)))
+    }
+
+    @Test
+    fun trimToCurrentDropsUnplayedTailAndKeepsCurrentItem() {
+        val first = QueueItem(track("first"), "rec-1")
+        val second = QueueItem(track("second"), "rec-2")
+        val third = QueueItem(track("third"), "rec-3")
+
+        assertEquals(
+            listOf(second),
+            PlaybackQueuePlanner.trimToCurrent(listOf(first, second, third), currentIndex = 1),
+        )
+        assertTrue(PlaybackQueuePlanner.trimToCurrent(emptyList(), currentIndex = 0).isEmpty())
+        assertTrue(
+            PlaybackQueuePlanner.trimToCurrent(listOf(first), currentIndex = 4).isEmpty(),
+        )
+    }
+
+    @Test
+    fun consecutiveSkipTrackerReportsSecondQuickSkipAndResetsOnCompletion() {
+        val first = track("first")
+        val second = track("second")
+        val third = track("third")
+        val tracker = ConsecutiveSkipTracker()
+        val initial = PlaybackState(
+            currentTrack = first,
+            queue = listOf(first, second, third),
+            queueItems = listOf(first, second, third).map { QueueItem(it) },
+            currentIndex = 0,
+            status = PlaybackStatus.PLAYING,
+            positionMs = 1_000L,
+            durationMs = 180_000L,
+        )
+
+        assertFalse(tracker.onPlayback(initial))
+        val firstSkip = initial.copy(
+            currentIndex = 1,
+            currentTrack = second,
+            positionMs = 2_000L,
+        )
+        assertFalse(tracker.onPlayback(firstSkip))
+        val secondSkip = firstSkip.copy(
+            currentIndex = 2,
+            currentTrack = third,
+            positionMs = 0L,
+        )
+        assertTrue(tracker.onPlayback(secondSkip))
+        assertEquals(2, tracker.skipCount)
+
+        tracker.reset()
+        assertFalse(tracker.onPlayback(initial))
+        assertFalse(
+            tracker.onPlayback(initial.copy(currentIndex = 1, currentTrack = second)),
+        )
+        assertFalse(
+            tracker.onPlayback(
+                firstSkip.copy(positionMs = 150_000L),
+            ),
+        )
+        assertFalse(
+            tracker.onPlayback(secondSkip),
+        )
     }
 
     @Test

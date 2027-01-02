@@ -33,6 +33,11 @@ var stage3Tables = []string{
 	"track_lyrics",
 }
 
+var stage4Tables = []string{
+	"user_dislikes",
+	"user_profiles",
+}
+
 var adminAnalyticsIndexes = []string{
 	"idx_listening_events_created_at",
 	"idx_invite_codes_created_at",
@@ -272,6 +277,120 @@ func assertAdminAnalyticsIndexes(t *testing.T, ctx context.Context, db *testDB, 
 	}
 }
 
+func assertStage4SchemaObjects(t *testing.T, ctx context.Context, db *testDB, want bool) {
+	t.Helper()
+	assertMigrationTables(t, ctx, db, stage4Tables, want)
+	specs := []migrationColumnSpec{
+		{table: "tracks", column: "artist_id", dataType: "text", nullable: "NO", defaultContains: "''"},
+		{table: "tracks", column: "genres", dataType: "jsonb", nullable: "NO", defaultContains: "[]"},
+		{table: "tracks", column: "release_year", dataType: "integer", nullable: "YES"},
+		{table: "tracks", column: "popularity", dataType: "real", nullable: "NO", defaultContains: "0"},
+		{table: "tracks", column: "updated_at", dataType: "timestamp with time zone", nullable: "NO", defaultContains: "now()"},
+		{table: "listening_events", column: "listened_ms", dataType: "integer", nullable: "NO", defaultContains: "0"},
+		{table: "listening_events", column: "duration_ms", dataType: "integer", nullable: "NO", defaultContains: "0"},
+		{table: "listening_events", column: "session_id", dataType: "uuid", nullable: "YES"},
+		{table: "user_dislikes", column: "user_id", dataType: "uuid", nullable: "NO"},
+		{table: "user_dislikes", column: "track_id", dataType: "uuid", nullable: "YES"},
+		{table: "user_dislikes", column: "artist_id", dataType: "text", nullable: "YES"},
+		{table: "user_profiles", column: "user_id", dataType: "uuid", nullable: "NO"},
+		{table: "user_profiles", column: "top_genres", dataType: "jsonb", nullable: "NO", defaultContains: "{}"},
+		{table: "user_profiles", column: "top_artists", dataType: "jsonb", nullable: "NO", defaultContains: "{}"},
+		{table: "user_profiles", column: "recent_seeds", dataType: "jsonb", nullable: "NO", defaultContains: "[]"},
+	}
+	for _, spec := range specs {
+		assertMigrationColumn(t, ctx, db, spec, want)
+	}
+	for _, index := range []string{
+		"idx_tracks_artist_id",
+		"idx_tracks_genres_gin",
+		"idx_tracks_popularity",
+		"idx_tracks_release_year",
+		"idx_listening_events_user_type_time",
+		"idx_listening_events_session",
+		"idx_user_dislikes_user_track",
+		"idx_user_dislikes_user_artist",
+		"idx_user_dislikes_user_time",
+		"idx_user_profiles_updated_at",
+		"idx_similar_tracks_source_fetched",
+	} {
+		if got := migrationIndexExists(t, ctx, db, index); got != want {
+			t.Errorf("index %s present = %v, want %v", index, got, want)
+		}
+	}
+}
+
+func assertRecommendationSettingsSchema(t *testing.T, ctx context.Context, db *testDB, want bool) {
+	t.Helper()
+	if got := migrationTableExists(t, ctx, db, "recommendation_settings"); got != want {
+		t.Errorf("recommendation_settings present = %v, want %v", got, want)
+	}
+	for _, index := range []string{
+		"idx_reco_impressions_shown_at",
+		"idx_listening_events_type_created",
+	} {
+		if got := migrationIndexExists(t, ctx, db, index); got != want {
+			t.Errorf("index %s present = %v, want %v", index, got, want)
+		}
+	}
+}
+
+func assertStage4AdaptationSchema(t *testing.T, ctx context.Context, db *testDB, want bool) {
+	t.Helper()
+	if !migrationTableExists(t, ctx, db, "user_dislikes") {
+		if want {
+			t.Error("user_dislikes table is missing")
+		}
+		return
+	}
+	for _, spec := range []migrationColumnSpec{
+		{table: "user_dislikes", column: "song_key", dataType: "text", nullable: "YES"},
+		{table: "user_dislikes", column: "external_id", dataType: "text", nullable: "YES"},
+	} {
+		assertMigrationColumn(t, ctx, db, spec, want)
+	}
+	for _, index := range []string{
+		"idx_user_dislikes_user_song_key",
+		"idx_user_dislikes_user_external_id",
+		"idx_user_dislikes_song_key",
+		"idx_user_dislikes_external_id",
+	} {
+		if got := migrationIndexExists(t, ctx, db, index); got != want {
+			t.Errorf("index %s present = %v, want %v", index, got, want)
+		}
+	}
+
+	var dislikeDef, eventDef string
+	if err := db.pool.QueryRow(ctx, `
+		SELECT pg_get_constraintdef(oid)
+		FROM pg_constraint
+		WHERE conname = 'user_dislikes_check'
+		  AND conrelid = to_regclass('user_dislikes')
+	`).Scan(&dislikeDef); err != nil {
+		t.Fatalf("read user_dislikes_check definition: %v", err)
+	}
+	if err := db.pool.QueryRow(ctx, `
+		SELECT pg_get_constraintdef(oid)
+		FROM pg_constraint
+		WHERE conname = 'listening_events_event_type_check'
+		  AND conrelid = to_regclass('listening_events')
+	`).Scan(&eventDef); err != nil {
+		t.Fatalf("read listening_events_event_type_check definition: %v", err)
+	}
+	for _, tc := range []struct {
+		name  string
+		def   string
+		token string
+	}{
+		{name: "user_dislikes song_key", def: dislikeDef, token: "song_key"},
+		{name: "user_dislikes external_id", def: dislikeDef, token: "external_id"},
+		{name: "listening_events soft_skip", def: eventDef, token: "soft_skip"},
+	} {
+		if got := strings.Contains(tc.def, tc.token); got != want {
+			t.Errorf("%s constraint contains %q = %v, want %v (definition: %s)", tc.name, tc.token, got, want, tc.def)
+		}
+	}
+}
+
 func assertRefreshTokenFamilyColumn(t *testing.T, ctx context.Context, db *testDB, want bool) {
 	t.Helper()
 	var exists bool
@@ -319,9 +438,10 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 		}
 	}
 
-	assertDBVersion(t, 4)
+	assertDBVersion(t, 7)
 	assertMigrationTables(t, ctx, db, stage1Tables, true)
 	assertStage3SchemaObjects(t, ctx, db, true)
+	assertStage4AdaptationSchema(t, ctx, db, true)
 	assertAdminAnalyticsIndexes(t, ctx, db, true)
 	assertRefreshTokenFamilyColumn(t, ctx, db, true)
 
@@ -485,6 +605,32 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 		t.Fatalf("listening_events.recommendation_id = %s after impression delete, want NULL", recommendationID)
 	}
 
+	// Migration 00007 accepts soft_skip events and metadata-only dislike rows.
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO listening_events (user_id, track_id, event_type, listen_percent)
+		VALUES ($1, $2, 'soft_skip', 35)
+	`, userID, trackC); err != nil {
+		t.Fatalf("insert soft_skip listening event: %v", err)
+	}
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO user_dislikes (user_id, song_key, external_id)
+		VALUES ($1, 'artist|song', 'yt-migration')
+	`, userID); err != nil {
+		t.Fatalf("insert metadata-only dislike row: %v", err)
+	}
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO user_dislikes (user_id, song_key)
+		VALUES ($1, 'artist|song')
+	`, userID); err == nil {
+		t.Fatal("duplicate user_id/song_key dislike row succeeded")
+	}
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO user_dislikes (user_id)
+		VALUES ($1)
+	`, userID); err == nil {
+		t.Fatal("empty user_dislikes row succeeded")
+	}
+
 	// Repeated runs must be no-ops.
 	if err := RunMigrations(ctx, db.dsn); err != nil {
 		t.Fatalf("second RunMigrations() error = %v", err)
@@ -492,7 +638,8 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 	if err := RunMigrations(ctx, db.dsn); err != nil {
 		t.Fatalf("third RunMigrations() error = %v", err)
 	}
-	assertDBVersion(t, 4)
+	assertDBVersion(t, 7)
+	assertStage4AdaptationSchema(t, ctx, db, true)
 	assertAdminAnalyticsIndexes(t, ctx, db, true)
 	assertRefreshTokenFamilyColumn(t, ctx, db, true)
 	if got := countRows(t, ctx, db, "users"); got != 1 {
@@ -520,96 +667,130 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 		_ = provider.Close()
 	}()
 
-	// Rolling back 00004 removes refresh-token families while keeping all
-	// earlier schema objects intact.
+	// Rolling back 00007 removes metadata-only dislike fields and soft_skip
+	// support while keeping stage 4 and all earlier schema objects intact.
 	if _, err := provider.Down(ctx); err != nil {
-		t.Fatalf("goose Down() to version 3 error = %v", err)
+		t.Fatalf("goose Down() from version 7 to 6 error = %v", err)
 	}
 	version, err := provider.GetDBVersion(ctx)
 	if err != nil {
 		t.Fatalf("goose GetDBVersion() after first Down: %v", err)
 	}
-	if version != 3 {
-		t.Fatalf("goose version after first Down = %d, want 3", version)
+	if version != 6 {
+		t.Fatalf("goose version after first Down = %d, want 6", version)
 	}
-	assertMigrationTables(t, ctx, db, stage1Tables, true)
-	assertStage3SchemaObjects(t, ctx, db, true)
-	assertAdminAnalyticsIndexes(t, ctx, db, true)
-	assertRefreshTokenFamilyColumn(t, ctx, db, false)
+	assertStage4AdaptationSchema(t, ctx, db, false)
+	assertRecommendationSettingsSchema(t, ctx, db, true)
+	assertStage4SchemaObjects(t, ctx, db, true)
+	assertRefreshTokenFamilyColumn(t, ctx, db, true)
 
-	// Re-applying 00004 restores the column and preserves legacy rows.
-	if _, err := provider.Up(ctx); err != nil {
-		t.Fatalf("goose Up() to version 4 error = %v", err)
+	// Rolling back 00006 removes recommendation settings while keeping stage 4
+	// and all earlier schema objects intact.
+	if _, err := provider.Down(ctx); err != nil {
+		t.Fatalf("goose Down() from version 6 to 5 error = %v", err)
 	}
-	assertDBVersion(t, 4)
+	version, err = provider.GetDBVersion(ctx)
+	if err != nil {
+		t.Fatalf("goose GetDBVersion() after second Down: %v", err)
+	}
+	if version != 5 {
+		t.Fatalf("goose version after second Down = %d, want 5", version)
+	}
+	assertStage4AdaptationSchema(t, ctx, db, false)
+	assertRecommendationSettingsSchema(t, ctx, db, false)
+	assertStage4SchemaObjects(t, ctx, db, true)
+	assertRefreshTokenFamilyColumn(t, ctx, db, true)
+
+	// Rolling back 00005 removes stage 4 tables while preserving stage 3/4
+	// baseline objects.
+	if _, err := provider.Down(ctx); err != nil {
+		t.Fatalf("goose Down() from version 5 to 4 error = %v", err)
+	}
+	version, err = provider.GetDBVersion(ctx)
+	if err != nil {
+		t.Fatalf("goose GetDBVersion() after third Down: %v", err)
+	}
+	if version != 4 {
+		t.Fatalf("goose version after third Down = %d, want 4", version)
+	}
+	assertRecommendationSettingsSchema(t, ctx, db, false)
+	assertStage4SchemaObjects(t, ctx, db, false)
 	assertMigrationTables(t, ctx, db, stage1Tables, true)
 	assertStage3SchemaObjects(t, ctx, db, true)
 	assertAdminAnalyticsIndexes(t, ctx, db, true)
 	assertRefreshTokenFamilyColumn(t, ctx, db, true)
+
 	if err := db.pool.QueryRow(ctx, `
 		SELECT target_external_id, target_duration_sec, target_cover_url
 		FROM similar_tracks_cache
 		WHERE source_track_id = $1
 	`, trackA).Scan(&targetExternalID, &targetDuration, &targetCoverURL); err != nil {
-		t.Fatalf("query similar_tracks_cache after Down/Up: %v", err)
+		t.Fatalf("query similar_tracks_cache after Down to 4: %v", err)
 	}
 	if targetExternalID != "" || targetDuration != 0 || targetCoverURL != "" {
 		t.Fatalf(
-			"similar_tracks_cache defaults after Down/Up = (%q, %d, %q), want (\"\", 0, \"\")",
+			"similar_tracks_cache defaults after Down to 4 = (%q, %d, %q), want (\"\", 0, \"\")",
 			targetExternalID, targetDuration, targetCoverURL,
 		)
 	}
 
-	// Rolling back 00004, 00003 and 00002 keeps the stage 1 schema intact.
-	if _, err := provider.Down(ctx); err != nil {
-		t.Fatalf("goose Down() from version 4 to 3 error = %v", err)
+	// Re-applying 00005, 00006 and 00007 restores every migration object.
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up() to version 5 error = %v", err)
 	}
-	if _, err := provider.Down(ctx); err != nil {
-		t.Fatalf("goose Down() from version 3 to 2 error = %v", err)
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up() to version 6 error = %v", err)
 	}
-	if _, err := provider.Down(ctx); err != nil {
-		t.Fatalf("goose Down() from version 2 to 1 error = %v", err)
+	if _, err := provider.Up(ctx); err != nil {
+		t.Fatalf("goose Up() to version 7 error = %v", err)
 	}
-	version, err = provider.GetDBVersion(ctx)
-	if err != nil {
-		t.Fatalf("goose GetDBVersion() after Down to version 1: %v", err)
+	assertDBVersion(t, 7)
+	assertStage4AdaptationSchema(t, ctx, db, true)
+	assertRecommendationSettingsSchema(t, ctx, db, true)
+	assertStage4SchemaObjects(t, ctx, db, true)
+	assertMigrationTables(t, ctx, db, stage1Tables, true)
+	assertStage3SchemaObjects(t, ctx, db, true)
+	assertAdminAnalyticsIndexes(t, ctx, db, true)
+	assertRefreshTokenFamilyColumn(t, ctx, db, true)
+
+	// Rolling back 00007, 00006, 00005, 00004, 00003 and 00002 keeps stage 1 intact.
+	for _, wantVersion := range []int64{6, 5, 4, 3, 2, 1} {
+		if _, err := provider.Down(ctx); err != nil {
+			t.Fatalf("goose Down() to version %d error = %v", wantVersion, err)
+		}
+		version, err = provider.GetDBVersion(ctx)
+		if err != nil {
+			t.Fatalf("goose GetDBVersion() after Down to %d: %v", wantVersion, err)
+		}
+		if version != wantVersion {
+			t.Fatalf("goose version after Down = %d, want %d", version, wantVersion)
+		}
 	}
-	if version != 1 {
-		t.Fatalf("goose version after Down to version 1 = %d, want 1", version)
-	}
+	assertStage4AdaptationSchema(t, ctx, db, false)
+	assertRecommendationSettingsSchema(t, ctx, db, false)
+	assertStage4SchemaObjects(t, ctx, db, false)
 	assertMigrationTables(t, ctx, db, stage1Tables, true)
 	assertStage3SchemaObjects(t, ctx, db, false)
 	assertAdminAnalyticsIndexes(t, ctx, db, false)
 	assertRefreshTokenFamilyColumn(t, ctx, db, false)
 
-	// Re-applying 00002, 00003 and 00004 restores every migration object.
-	if _, err := provider.Up(ctx); err != nil {
-		t.Fatalf("goose Up() to version 3 error = %v", err)
+	// Re-applying all later migrations restores every object.
+	for _, wantVersion := range []int64{2, 3, 4, 5, 6, 7} {
+		if _, err := provider.Up(ctx); err != nil {
+			t.Fatalf("goose Up() to version %d error = %v", wantVersion, err)
+		}
 	}
-	if _, err := provider.Up(ctx); err != nil {
-		t.Fatalf("goose Up() to version 4 error = %v", err)
-	}
-	assertDBVersion(t, 4)
+	assertDBVersion(t, 7)
+	assertStage4AdaptationSchema(t, ctx, db, true)
+	assertRecommendationSettingsSchema(t, ctx, db, true)
+	assertStage4SchemaObjects(t, ctx, db, true)
 	assertMigrationTables(t, ctx, db, stage1Tables, true)
 	assertStage3SchemaObjects(t, ctx, db, true)
 	assertAdminAnalyticsIndexes(t, ctx, db, true)
 	assertRefreshTokenFamilyColumn(t, ctx, db, true)
-	if err := db.pool.QueryRow(ctx, `
-		SELECT target_external_id, target_duration_sec, target_cover_url
-		FROM similar_tracks_cache
-		WHERE source_track_id = $1
-	`, trackA).Scan(&targetExternalID, &targetDuration, &targetCoverURL); err != nil {
-		t.Fatalf("query similar_tracks_cache after Down/Up to version 3: %v", err)
-	}
-	if targetExternalID != "" || targetDuration != 0 || targetCoverURL != "" {
-		t.Fatalf(
-			"similar_tracks_cache defaults after Down/Up to version 3 = (%q, %d, %q), want (\"\", 0, \"\")",
-			targetExternalID, targetDuration, targetCoverURL,
-		)
-	}
 
 	// Rolling back all migrations removes the whole schema, and Up restores it.
-	for _, wantVersion := range []int64{3, 2, 1, 0} {
+	for _, wantVersion := range []int64{6, 5, 4, 3, 2, 1, 0} {
 		if _, err := provider.Down(ctx); err != nil {
 			t.Fatalf("goose Down() to version %d error = %v", wantVersion, err)
 		}
@@ -621,6 +802,8 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 			t.Fatalf("goose version after Down = %d, want %d", version, wantVersion)
 		}
 	}
+	assertRecommendationSettingsSchema(t, ctx, db, false)
+	assertStage4SchemaObjects(t, ctx, db, false)
 	assertMigrationTables(t, ctx, db, stage1Tables, false)
 	assertStage3SchemaObjects(t, ctx, db, false)
 	assertAdminAnalyticsIndexes(t, ctx, db, false)
@@ -629,7 +812,10 @@ func TestIntegrationMigrationsLifecycleAndIdempotency(t *testing.T) {
 	if _, err := provider.Up(ctx); err != nil {
 		t.Fatalf("goose Up() from empty schema error = %v", err)
 	}
-	assertDBVersion(t, 4)
+	assertDBVersion(t, 7)
+	assertStage4AdaptationSchema(t, ctx, db, true)
+	assertRecommendationSettingsSchema(t, ctx, db, true)
+	assertStage4SchemaObjects(t, ctx, db, true)
 	assertMigrationTables(t, ctx, db, stage1Tables, true)
 	assertStage3SchemaObjects(t, ctx, db, true)
 	assertAdminAnalyticsIndexes(t, ctx, db, true)

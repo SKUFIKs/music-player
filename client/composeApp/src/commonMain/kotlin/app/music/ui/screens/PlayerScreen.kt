@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import app.music.domain.PlaybackStatus
 import app.music.ui.AppUiState
 import app.music.ui.AppViewModel
+import app.music.ui.LocalAppStrings
 import app.music.ui.PlatformBackHandler
 import app.music.ui.clampSeekPosition
 import app.music.ui.components.EmptyPane
@@ -75,6 +76,7 @@ fun PlayerScreen(
     uiState: AppUiState,
     viewModel: AppViewModel,
 ) {
+    val strings = LocalAppStrings.current
     val playback = uiState.playback
     val track = playback.currentTrack
 
@@ -94,7 +96,7 @@ fun PlayerScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "Сейчас играет",
+                        text = strings.player.nowPlaying,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -103,7 +105,7 @@ fun PlayerScreen(
                     IconButton(onClick = viewModel::closePlayer) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "Назад",
+                            contentDescription = strings.common.back,
                         )
                     }
                 },
@@ -129,8 +131,8 @@ fun PlayerScreen(
             ) {
                 EmptyPane(
                     icon = Icons.Rounded.MusicNote,
-                    title = "Ничего не воспроизводится",
-                    subtitle = "Выберите трек в поиске или избранном",
+                    title = strings.player.nothingTitle,
+                    subtitle = strings.player.nothingSubtitle,
                 )
             }
             return@Scaffold
@@ -164,11 +166,11 @@ fun PlayerScreen(
                     .fillMaxWidth()
                     .aspectRatio(1f),
                 cornerRadius = 24.dp,
-                contentDescription = "Обложка трека ${track.title}",
+                contentDescription = strings.player.coverDescription(track.title),
             )
             Spacer(Modifier.height(20.dp))
             Text(
-                text = track.title.ifBlank { "Без названия" },
+                text = track.title.ifBlank { strings.common.unnamedTrack },
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
@@ -177,7 +179,7 @@ fun PlayerScreen(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = track.artist.ifBlank { "Неизвестный исполнитель" },
+                text = track.artist.ifBlank { strings.common.unknownArtist },
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -208,7 +210,7 @@ fun PlayerScreen(
                             strokeWidth = 2.dp,
                         )
                         Text(
-                            text = "Загрузка аудиопотока…",
+                            text = strings.player.loadingStream,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -233,7 +235,7 @@ fun PlayerScreen(
                             Spacer(Modifier.size(8.dp))
                             Text(
                                 text = playback.errorMessage?.takeIf { it.isNotBlank() }
-                                    ?: "Не удалось воспроизвести трек",
+                                    ?: strings.player.playbackFailed,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                         }
@@ -241,7 +243,7 @@ fun PlayerScreen(
                 }
                 PlaybackStatus.ENDED -> {
                     Text(
-                        text = "Воспроизведение завершено — нажмите Play, чтобы начать заново",
+                        text = strings.player.ended,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -301,7 +303,7 @@ fun PlayerScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipPrevious,
-                        contentDescription = "Предыдущий трек",
+                        contentDescription = strings.common.previousTrack,
                         modifier = Modifier.size(36.dp),
                     )
                 }
@@ -322,7 +324,11 @@ fun PlayerScreen(
                             } else {
                                 Icons.Rounded.PlayArrow
                             },
-                            contentDescription = if (playback.isPlaying) "Пауза" else "Воспроизвести",
+                            contentDescription = if (playback.isPlaying) {
+                                strings.common.pause
+                            } else {
+                                strings.common.play
+                            },
                             modifier = Modifier.size(40.dp),
                         )
                     }
@@ -334,7 +340,7 @@ fun PlayerScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.SkipNext,
-                        contentDescription = "Следующий трек",
+                        contentDescription = strings.common.nextTrack,
                         modifier = Modifier.size(36.dp),
                     )
                 }
@@ -353,7 +359,7 @@ fun PlayerScreen(
                     enabled = trackId != null && !isPending,
                     loading = isPending,
                     icon = Icons.Rounded.ThumbUp,
-                    label = "Нравится",
+                    label = strings.player.like,
                     onClick = { viewModel.onLike(track) },
                     modifier = Modifier.weight(1f),
                 )
@@ -362,15 +368,26 @@ fun PlayerScreen(
                     enabled = trackId != null && !isPending,
                     loading = isPending,
                     icon = Icons.Rounded.ThumbDown,
-                    label = "Не нравится",
+                    label = strings.player.dislike,
                     onClick = { viewModel.onDislike(track) },
                     modifier = Modifier.weight(1f),
                 )
             }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { viewModel.onBanTrack(track) },
+                enabled = track.id?.isNotBlank() == true || track.title.isNotBlank(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp),
+                shape = RoundedCornerShape(22.dp),
+            ) {
+                Text(strings.player.banTrack)
+            }
             if (trackId == null) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Лайк и дизлайк станут доступны после синхронизации трека",
+                    text = strings.player.reactionSyncHint,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -390,7 +407,7 @@ fun PlayerScreen(
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.size(8.dp))
-                Text("Текст")
+                Text(strings.player.lyricsButton)
             }
             Spacer(Modifier.height(12.dp))
         }

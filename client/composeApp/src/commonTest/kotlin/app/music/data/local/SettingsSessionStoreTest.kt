@@ -3,6 +3,8 @@ package app.music.data.local
 import app.music.data.FakeProxyConfigProvider
 import app.music.data.InMemoryKeyValueStorage
 import app.music.domain.AuthTokens
+import app.music.domain.AppLanguage
+import app.music.domain.AppThemeMode
 import app.music.domain.ProxyConfig
 import app.music.domain.ProxyType
 import kotlin.test.Test
@@ -149,5 +151,27 @@ class SettingsSessionStoreTest {
 
         assertEquals(config, reopened.proxyConfig())
         assertEquals(config, provider.proxyConfig.value)
+    }
+
+    @Test
+    fun languageAndThemePersistAndInvalidValuesFallBackToDefaults() {
+        val storage = InMemoryKeyValueStorage()
+        val store = SettingsSessionStore(storage)
+
+        assertEquals(AppLanguage.RUSSIAN, store.language())
+        assertEquals(AppThemeMode.SYSTEM, store.themeMode())
+
+        store.setLanguage(AppLanguage.ENGLISH)
+        store.setThemeMode(AppThemeMode.DARK)
+
+        val reopened = SettingsSessionStore(storage)
+        assertEquals(AppLanguage.ENGLISH, reopened.language())
+        assertEquals(AppThemeMode.DARK, reopened.themeMode())
+
+        storage.putString("settings.language", "unsupported")
+        storage.putString("settings.theme_mode", "unsupported")
+        val invalid = SettingsSessionStore(storage)
+        assertEquals(AppLanguage.RUSSIAN, invalid.language())
+        assertEquals(AppThemeMode.SYSTEM, invalid.themeMode())
     }
 }

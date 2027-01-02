@@ -7,7 +7,9 @@ import app.music.data.InMemoryKeyValueStorage
 import app.music.data.api.MusicApiClient
 import app.music.data.asText
 import app.music.data.jsonHeaders
+import app.music.data.local.InMemoryTrackBlacklist
 import app.music.data.local.SettingsSessionStore
+import app.music.data.local.TrackBlacklist
 import app.music.data.sync.EventSyncManager
 import app.music.domain.ApiException
 import app.music.domain.ListeningEvent
@@ -32,6 +34,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -44,6 +47,7 @@ class DefaultMusicRepositoryTest {
         cache: FakeLikedTracksCache = FakeLikedTracksCache(),
         queue: FakeEventQueue = FakeEventQueue(),
         databaseDispatcher: CoroutineDispatcher = UnconfinedTestDispatcher(testScheduler),
+        blacklist: TrackBlacklist = InMemoryTrackBlacklist(),
     ): Triple<DefaultMusicRepository, FakeLikedTracksCache, FakeEventQueue> {
         val manager = EventSyncManager(
             api = api,
@@ -58,6 +62,7 @@ class DefaultMusicRepositoryTest {
                 eventQueue = queue,
                 eventSyncManager = manager,
                 databaseDispatcher = databaseDispatcher,
+                trackBlacklist = blacklist,
             ),
             cache,
             queue,
@@ -530,6 +535,259 @@ class DefaultMusicRepositoryTest {
                 dispatcher.dispatchCount >= 2,
                 "queue and cache operations must leave the caller's (Main) dispatcher",
             )
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun recordDislikeAndBanArtistPopulateLocalBlacklist() = runTest {
+        val harness = ApiTestHarness { request ->
+            assertEquals(HttpMethod.Post, request.method)
+            assertEquals("/api/v1/dislikes/artist/artist-1", request.url.encodedPath)
+            assertEquals("Bearer access-1", request.headers["Authorization"])
+            respond(content = "", status = HttpStatusCode.NoContent)
+        }
+        try {
+            val sessionStore = SettingsSessionStore(InMemoryKeyValueStorage())
+            sessionStore.saveTokens("access-1", "refresh-1")
+            val api = MusicApiClient(harness.httpClient, sessionStore)
+            val blacklist = InMemoryTrackBlacklist()
+            val (repository, _, _) = createRepository(api, blacklist = blacklist)
+            val disliked = Track(
+                id = "track-1",
+                artist = "Artist Name",
+                title = "Song (Official Audio)",
+            )
+
+            repository.recordDislike(disliked)
+
+            assertTrue(
+                repository.isTrackBlocked(
+                    Track(
+                        id = null,
+                        artist = "Artist Name",
+                        title = "Song [Radio Edit] (feat. Someone)",
+                    ),
+                ),
+            )
+            assertTrue(
+                blacklist.isBlocked(
+                    trackId = "track-1",
+                    songKey = app.music.domain.normalizeSongKey(
+                        "Artist Name",
+                        "Song (Official Audio)",
+                    ),
+                ),
+            )
+            assertFalse(blacklist.isBlocked(artistId = "artist name"))
+            assertFalse(repository.isTrackBlocked(Track(artist = "Artist Name", title = "Other Song")))
+
+            repository.banArtist("artist-1")
+
+            assertTrue(repository.isTrackBlocked(Track(artist = "Artist 1", title = "Other")))
+            assertEquals(1, harness.requests.size)
+
+            val blankError = assertFailsWith<ApiException> {
+                repository.banArtist("   ")
+            }
+            assertEquals(400, blankError.statusCode)
+            assertEquals("VALIDATION_ERROR", blankError.errorCode)
+            assertEquals(1, harness.requests.size)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun resolveAndSyncRejectsTrackBlockedAfterCanonicalIdMatch() = runTest {
+        val harness = ApiTestHarness { request ->
+            assertEquals("/api/v1/tracks/resolve-sync", request.url.encodedPath)
+            respond(
+                content = """{"track_id":"canonical-1","created":false}""",
+                status = HttpStatusCode.OK,
+                headers = jsonHeaders(),
+            )
+        }
+        try {
+            val sessionStore = SettingsSessionStore(InMemoryKeyValueStorage())
+            sessionStore.saveTokens("access-1", "refresh-1")
+            val api = MusicApiClient(harness.httpClient, sessionStore)
+            val blacklist = InMemoryTrackBlacklist(trackIds = listOf("canonical-1"))
+            val (repository, _, _) = createRepository(api, blacklist = blacklist)
+            val track = Track(
+                id = null,
+                artist = "Artist",
+                title = "Title",
+                durationSec = 200,
+                sources = listOf(TrackSource(PROVIDER_YT_MUSIC, "yt-1")),
+            )
+
+            val error = assertFailsWith<ApiException> {
+                repository.resolveAndSync(track)
+            }
+
+            assertEquals(403, error.statusCode)
+            assertEquals("TRACK_BLOCKED", error.errorCode)
+            assertEquals(1, harness.requests.size)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun recommendationWaveFlushesBeforeRequestAndFiltersBlockedTracks() = runTest {
+        val harness = ApiTestHarness { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/events" -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    respond(
+                        content = """{"ingested":1}""",
+                        status = HttpStatusCode.Accepted,
+                        headers = jsonHeaders(),
+                    )
+                }
+                "/api/v1/wave/next" -> {
+                    assertEquals(HttpMethod.Get, request.method)
+                    assertEquals("sess-1", request.url.parameters["session_id"])
+                    respond(
+                        content = """
+                            {
+                              "batch_id":"batch-1",
+                              "session_id":"sess-1",
+                              "cold_start":false,
+                              "items":[
+                                {
+                                  "recommendation_id":"rec-blocked",
+                                  "track_id":"blocked-track",
+                                  "artist":"Blocked",
+                                  "title":"Blocked Song",
+                                  "duration_sec":180,
+                                  "source_bucket":"familiar",
+                                  "graph_provider":"deezer"
+                                },
+                                {
+                                  "recommendation_id":"rec-ok",
+                                  "track_id":"ok-track",
+                                  "artist":"Allowed",
+                                  "title":"Allowed Song",
+                                  "duration_sec":200,
+                                  "source_bucket":"familiar",
+                                  "graph_provider":"deezer"
+                                }
+                              ]
+                            }
+                        """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders(),
+                    )
+                }
+                else -> error("Unexpected path ${request.url.encodedPath}")
+            }
+        }
+        try {
+            val sessionStore = SettingsSessionStore(InMemoryKeyValueStorage())
+            sessionStore.saveTokens("access-1", "refresh-1")
+            val api = MusicApiClient(harness.httpClient, sessionStore)
+            val queue = FakeEventQueue()
+            val blacklist = InMemoryTrackBlacklist(trackIds = listOf("blocked-track"))
+            val (repository, _, _) = createRepository(
+                api = api,
+                queue = queue,
+                blacklist = blacklist,
+            )
+            repository.enqueueEvent(
+                ListeningEvent(
+                    trackId = "track-1",
+                    eventType = "soft_skip",
+                    listenPercent = 45,
+                    occurredAt = "2026-12-26T10:00:00Z",
+                ),
+            )
+
+            val wave = repository.recommendationWave(limit = 10, sessionId = "sess-1")
+
+            assertEquals(listOf("ok-track"), wave.items.map { it.track.id })
+            assertEquals(0, queue.count())
+            assertEquals(
+                listOf("/api/v1/events", "/api/v1/wave/next"),
+                harness.requests.map { it.path },
+            )
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun recommendationWaveStillLoadsWhenFlushFails() = runTest {
+        var eventAttempts = 0
+        val harness = ApiTestHarness { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/events" -> {
+                    eventAttempts++
+                    respond(
+                        content = """{"error":{"code":"INTERNAL_ERROR","message":"boom"}}""",
+                        status = HttpStatusCode.InternalServerError,
+                        headers = jsonHeaders(),
+                    )
+                }
+                "/api/v1/wave/next" -> respond(
+                    content = """
+                        {
+                          "batch_id":"batch-1",
+                          "session_id":"sess-1",
+                          "cold_start":false,
+                          "items":[{
+                            "recommendation_id":"rec-1",
+                            "track_id":"track-1",
+                            "artist":"Artist",
+                            "title":"Title",
+                            "duration_sec":180,
+                            "source_bucket":"familiar",
+                            "graph_provider":"deezer"
+                          }]
+                        }
+                    """.trimIndent(),
+                    status = HttpStatusCode.OK,
+                    headers = jsonHeaders(),
+                )
+                else -> error("Unexpected path ${request.url.encodedPath}")
+            }
+        }
+        try {
+            val sessionStore = SettingsSessionStore(InMemoryKeyValueStorage())
+            sessionStore.saveTokens("access-1", "refresh-1")
+            val api = MusicApiClient(harness.httpClient, sessionStore)
+            val queue = FakeEventQueue()
+            val manager = EventSyncManager(
+                api = api,
+                eventQueue = queue,
+                scope = backgroundScope,
+                retryAttempts = 1,
+                databaseDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            val repository = DefaultMusicRepository(
+                api = api,
+                likedTracksCache = FakeLikedTracksCache(),
+                eventQueue = queue,
+                eventSyncManager = manager,
+                databaseDispatcher = UnconfinedTestDispatcher(testScheduler),
+                trackBlacklist = InMemoryTrackBlacklist(),
+            )
+            repository.enqueueEvent(
+                ListeningEvent(
+                    trackId = "track-old",
+                    eventType = "skip",
+                    listenPercent = 5,
+                    occurredAt = "2026-12-26T10:00:00Z",
+                ),
+            )
+
+            val wave = repository.recommendationWave(limit = 10, sessionId = "sess-1")
+
+            assertEquals(1, wave.items.size)
+            assertEquals(1, eventAttempts)
+            assertEquals(1, queue.count())
         } finally {
             harness.close()
         }

@@ -19,6 +19,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.music.ui.DEFAULT_SERVER_URL
+import app.music.ui.LocalAppStrings
 import app.music.ui.SettingsDraft
 
 @Composable
@@ -27,15 +28,16 @@ fun ConnectionSettingsCard(
     enabled: Boolean,
     onServerUrlChange: (String) -> Unit,
     modifier: Modifier = Modifier,
-    title: String = "Сервер",
+    title: String? = null,
 ) {
+    val strings = LocalAppStrings.current
     OutlinedCard(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = title,
+                text = title ?: strings.settings.serverTitle,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -45,7 +47,7 @@ fun ConnectionSettingsCard(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = enabled,
                 singleLine = true,
-                label = { Text("URL сервера") },
+                label = { Text(strings.settings.serverUrlLabel) },
                 placeholder = { Text(DEFAULT_SERVER_URL) },
                 leadingIcon = {
                     Icon(
@@ -59,13 +61,12 @@ fun ConnectionSettingsCard(
                 ),
             )
             Text(
-                text = "Например, $DEFAULT_SERVER_URL",
+                text = strings.settings.serverExample(DEFAULT_SERVER_URL),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Text(
-                text = "Поиск, обложки и аудио идут через сервер. " +
-                    "Клиентский прокси не требуется.",
+                text = strings.settings.serverDescription,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

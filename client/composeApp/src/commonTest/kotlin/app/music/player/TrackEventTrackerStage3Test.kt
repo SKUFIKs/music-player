@@ -79,6 +79,29 @@ class TrackEventTrackerStage3Test {
         assertNull(blankEvents.single().recommendationId)
     }
 
+    @Test
+    fun softSkipCarriesRecommendationIdAndActualPercent() {
+        val events = mutableListOf<ListeningEvent>()
+        val tracker = TrackEventTracker(
+            emit = events::add,
+            timestamp = { FIXED_TIME },
+        )
+        val track = Track(
+            id = "track-soft",
+            artist = "Artist",
+            title = "Song",
+            durationSec = 100,
+        )
+
+        tracker.onPlaybackStarted(track, recommendationId = " rec-soft ")
+        tracker.onProgress(30_000)
+        tracker.onManualSwitch()
+
+        assertEquals(EventTypes.SOFT_SKIP, events.single().eventType)
+        assertEquals(30, events.single().listenPercent)
+        assertEquals("rec-soft", events.single().recommendationId)
+    }
+
     private companion object {
         const val FIXED_TIME = "2026-12-26T10:00:00Z"
     }

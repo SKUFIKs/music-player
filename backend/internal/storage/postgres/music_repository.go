@@ -64,9 +64,17 @@ func (s *Store) ResolveTrack(
 	}
 
 	_, err = tx.Exec(ctx, `
-		INSERT INTO tracks (id, artist, title, album, duration_sec, cover_url)
-		VALUES ($1, $2, $3, $4, $5, $6)
-	`, newTrackID, input.Artist, input.Title, input.Album, input.DurationSec, input.CoverURL)
+		INSERT INTO tracks (id, artist_id, artist, title, album, duration_sec, cover_url)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+	`,
+		newTrackID,
+		domain.NormalizeArtist(input.Artist),
+		input.Artist,
+		input.Title,
+		input.Album,
+		input.DurationSec,
+		input.CoverURL,
+	)
 	if err != nil {
 		return uuid.Nil, false, fmt.Errorf("insert track: %w", err)
 	}

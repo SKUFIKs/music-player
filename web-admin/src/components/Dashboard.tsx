@@ -2,15 +2,19 @@ import {
   Activity,
   CircleCheckBig,
   Clock3,
+  Download,
   Headphones,
   LayoutDashboard,
   LibraryBig,
   ListMusic,
+  LoaderCircle,
   LogOut,
   Music2,
   RefreshCw,
   Repeat2,
   SkipForward,
+  SlidersHorizontal,
+  Sparkles,
   ThumbsDown,
   ThumbsUp,
   Ticket,
@@ -20,15 +24,20 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage, isAbortError } from '../api/client'
 import type {
+  AdminListeningEvent,
   AdminClientContract,
   AdminInvite,
   AdminOverview,
   AdminUser,
+  RecommendationSettings,
+  RecommendationStats,
 } from '../api/types'
 import {
   ADMIN_PERIOD_OPTIONS,
   INVITES_PAGE_SIZE,
+  LISTENING_EVENTS_PAGE_SIZE,
 } from '../lib/constants'
+import { triggerBlobDownload } from '../lib/download'
 import {
   formatMinutes,
   formatNumber,
@@ -40,8 +49,13 @@ import {
 import { DailyActivityChart } from './DailyActivityChart'
 import { ErrorBanner } from './ErrorBanner'
 import { EventBreakdown } from './EventBreakdown'
+import { HourlyActivityChart } from './HourlyActivityChart'
 import { InvitesSection } from './InvitesSection'
+import { ListeningEventsSection } from './ListeningEventsSection'
 import { MetricCard } from './MetricCard'
+import { RecommendationSettingsSection } from './RecommendationSettingsSection'
+import { RecommendationsSection } from './RecommendationsSection'
+import { TopArtists } from './TopArtists'
 import { TopTracks } from './TopTracks'
 
 interface DashboardProps {
@@ -49,6 +63,8 @@ interface DashboardProps {
   user: AdminUser
   onLogout: () => void
 }
+
+type ActiveSection = 'overview' | 'recommendations' | 'settings' | 'invites'
 
 function mergeInvites(existing: AdminInvite[], incoming: AdminInvite[]): AdminInvite[] {
   const seen = new Set(existing.map((item) => item.code))
@@ -62,8 +78,23 @@ function mergeInvites(existing: AdminInvite[], incoming: AdminInvite[]): AdminIn
   return merged
 }
 
+function mergeListeningEvents(
+  existing: AdminListeningEvent[],
+  incoming: AdminListeningEvent[],
+): AdminListeningEvent[] {
+  const seen = new Set(existing.map((item) => item.id))
+  const merged = [...existing]
+  for (const item of incoming) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id)
+      merged.push(item)
+    }
+  }
+  return merged
+}
+
 export function Dashboard({ client, user, onLogout }: DashboardProps) {
-  const [activeSection, setActiveSection] = useState<'overview' | 'invites'>('overview')
+  const [activeSection, setActiveSection] = useState<ActiveSection>('overview')
 
   const [days, setDays] = useState<number>(30)
   const [overviewTick, setOverviewTick] = useState(0)
@@ -71,7 +102,43 @@ export function Dashboard({ client, user, onLogout }: DashboardProps) {
   const [isOverviewLoading, setIsOverviewLoading] = useState(true)
   const [isOverviewRefreshing, setIsOverviewRefreshing] = useState(false)
   const [overviewError, setOverviewError] = useState<string | null>(null)
+  const [isOverviewExporting, setIsOverviewExporting] = useState(false)
+  const [overviewExportError, setOverviewExportError] = useState<string | null>(null)
   const hasOverviewRef = useRef(false)
+
+  const [recommendationsTick, setRecommendationsTick] = useState(0)
+  const [recommendationStats, setRecommendationStats] = useState<RecommendationStats | null>(
+    null,
+  )
+  const [isRecommendationsLoading, setIsRecommendationsLoading] = useState(true)
+  const [isRecommendationsRefreshing, setIsRecommendationsRefreshing] = useState(false)
+  const [recommendationsError, setRecommendationsError] = useState<string | null>(null)
+  const [isRecommendationsExporting, setIsRecommendationsExporting] = useState(false)
+  const [recommendationsExportError, setRecommendationsExportError] = useState<string | null>(
+    null,
+  )
+  const hasRecommendationsRef = useRef(false)
+
+  const [eventsTick, setEventsTick] = useState(0)
+  const [events, setEvents] = useState<AdminListeningEvent[]>([])
+  const [eventsTotal, setEventsTotal] = useState(0)
+  const [eventsOffset, setEventsOffset] = useState(0)
+  const [hasLoadedEvents, setHasLoadedEvents] = useState(false)
+  const [isEventsLoading, setIsEventsLoading] = useState(true)
+  const [isLoadingMoreEvents, setIsLoadingMoreEvents] = useState(false)
+  const [eventsError, setEventsError] = useState<string | null>(null)
+  const [eventTypeFilter, setEventTypeFilter] = useState('')
+  const [eventSearchInput, setEventSearchInput] = useState('')
+  const [eventSearchFilter, setEventSearchFilter] = useState('')
+  const eventsGenerationRef = useRef(0)
+
+  const [settingsTick, setSettingsTick] = useState(0)
+  const [recommendationSettings, setRecommendationSettings] =
+    useState<RecommendationSettings | null>(null)
+  const [isSettingsLoading, setIsSettingsLoading] = useState(true)
+  const [isSettingsRefreshing, setIsSettingsRefreshing] = useState(false)
+  const [settingsError, setSettingsError] = useState<string | null>(null)
+  const hasSettingsRef = useRef(false)
 
   const [invitesTick, setInvitesTick] = useState(0)
   const [invites, setInvites] = useState<AdminInvite[]>([])
@@ -114,6 +181,110 @@ export function Dashboard({ client, user, onLogout }: DashboardProps) {
   }, [client, days, overviewTick])
 
   useEffect(() => {
+    const controller = new AbortController()
+    if (hasRecommendationsRef.current) {
+      setIsRecommendationsRefreshing(true)
+    } else {
+      setIsRecommendationsLoading(true)
+    }
+    setRecommendationsError(null)
+
+    client
+      .getRecommendationStats(days, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return
+        hasRecommendationsRef.current = true
+        setRecommendationStats(data)
+        setRecommendationsError(null)
+      })
+      .catch((caught: unknown) => {
+        if (controller.signal.aborted || isAbortError(caught)) return
+        setRecommendationsError(
+          errorMessage(caught, 'Не удалось загрузить статистику рекомендаций.'),
+        )
+      })
+      .finally(() => {
+        if (controller.signal.aborted) return
+        setIsRecommendationsLoading(false)
+        setIsRecommendationsRefreshing(false)
+      })
+
+    return () => controller.abort()
+  }, [client, days, recommendationsTick])
+
+  useEffect(() => {
+    const generation = ++eventsGenerationRef.current
+    const controller = new AbortController()
+    setIsEventsLoading(true)
+    setIsLoadingMoreEvents(false)
+    setEventsError(null)
+
+    client
+      .getListeningEvents(
+        days,
+        LISTENING_EVENTS_PAGE_SIZE,
+        0,
+        eventTypeFilter,
+        eventSearchFilter,
+        controller.signal,
+      )
+      .then((page) => {
+        if (controller.signal.aborted || generation !== eventsGenerationRef.current) return
+        setEvents(page.items)
+        setEventsTotal(Math.max(0, page.total))
+        setEventsOffset(Math.min(page.items.length, Math.max(0, page.total)))
+        setHasLoadedEvents(true)
+        setEventsError(null)
+      })
+      .catch((caught: unknown) => {
+        if (
+          controller.signal.aborted ||
+          isAbortError(caught) ||
+          generation !== eventsGenerationRef.current
+        ) {
+          return
+        }
+        setEventsError(errorMessage(caught, 'Не удалось загрузить события прослушивания.'))
+      })
+      .finally(() => {
+        if (generation !== eventsGenerationRef.current) return
+        setIsEventsLoading(false)
+      })
+
+    return () => controller.abort()
+  }, [client, days, eventsTick, eventTypeFilter, eventSearchFilter])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    if (hasSettingsRef.current) {
+      setIsSettingsRefreshing(true)
+    } else {
+      setIsSettingsLoading(true)
+    }
+    setSettingsError(null)
+
+    client
+      .getRecommendationSettings(controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return
+        hasSettingsRef.current = true
+        setRecommendationSettings(data)
+        setSettingsError(null)
+      })
+      .catch((caught: unknown) => {
+        if (controller.signal.aborted || isAbortError(caught)) return
+        setSettingsError(errorMessage(caught, 'Не удалось загрузить настройки рекомендаций.'))
+      })
+      .finally(() => {
+        if (controller.signal.aborted) return
+        setIsSettingsLoading(false)
+        setIsSettingsRefreshing(false)
+      })
+
+    return () => controller.abort()
+  }, [client, settingsTick])
+
+  useEffect(() => {
     const generation = ++invitesGenerationRef.current
     const controller = new AbortController()
     setIsInvitesLoading(true)
@@ -148,6 +319,42 @@ export function Dashboard({ client, user, onLogout }: DashboardProps) {
     return () => controller.abort()
   }, [client, invitesTick])
 
+  async function loadMoreEvents() {
+    if (
+      isEventsLoading ||
+      isLoadingMoreEvents ||
+      !hasLoadedEvents ||
+      eventsOffset >= eventsTotal
+    ) {
+      return
+    }
+
+    const generation = eventsGenerationRef.current
+    const offset = eventsOffset
+    setIsLoadingMoreEvents(true)
+    setEventsError(null)
+    try {
+      const page = await client.getListeningEvents(
+        days,
+        LISTENING_EVENTS_PAGE_SIZE,
+        offset,
+        eventTypeFilter,
+        eventSearchFilter,
+      )
+      if (generation !== eventsGenerationRef.current) return
+      setEvents((current) => mergeListeningEvents(current, page.items))
+      setEventsTotal(Math.max(0, page.total))
+      setEventsOffset(Math.min(offset + page.items.length, Math.max(0, page.total)))
+    } catch (caught) {
+      if (generation !== eventsGenerationRef.current || isAbortError(caught)) return
+      setEventsError(errorMessage(caught, 'Не удалось загрузить события прослушивания.'))
+    } finally {
+      if (generation === eventsGenerationRef.current) {
+        setIsLoadingMoreEvents(false)
+      }
+    }
+  }
+
   async function loadMoreInvites() {
     if (
       isInvitesLoading ||
@@ -178,6 +385,33 @@ export function Dashboard({ client, user, onLogout }: DashboardProps) {
     }
   }
 
+  function resetEventsState() {
+    eventsGenerationRef.current += 1
+    setEvents([])
+    setEventsTotal(0)
+    setEventsOffset(0)
+    setHasLoadedEvents(false)
+    setIsLoadingMoreEvents(false)
+    setEventsError(null)
+    setIsEventsLoading(true)
+  }
+
+  function handleEventTypeChange(nextType: string) {
+    if (nextType === eventTypeFilter) return
+    resetEventsState()
+    setEventTypeFilter(nextType)
+  }
+
+  function handleEventSearchSubmit() {
+    const nextSearch = eventSearchInput.trim()
+    resetEventsState()
+    if (nextSearch === eventSearchFilter) {
+      setEventsTick((value) => value + 1)
+    } else {
+      setEventSearchFilter(nextSearch)
+    }
+  }
+
   function handlePeriodChange(nextDays: number) {
     if (nextDays === days) return
     hasOverviewRef.current = false
@@ -185,11 +419,69 @@ export function Dashboard({ client, user, onLogout }: DashboardProps) {
     setIsOverviewLoading(true)
     setIsOverviewRefreshing(false)
     setOverviewError(null)
+    hasRecommendationsRef.current = false
+    setRecommendationStats(null)
+    setIsRecommendationsLoading(true)
+    setIsRecommendationsRefreshing(false)
+    setRecommendationsError(null)
+    resetEventsState()
     setDays(nextDays)
+  }
+
+  async function handleOverviewExport() {
+    if (isOverviewExporting) return
+    setIsOverviewExporting(true)
+    setOverviewExportError(null)
+    try {
+      const file = await client.downloadListeningExport(days)
+      triggerBlobDownload(file.blob, file.filename)
+    } catch (caught) {
+      if (isAbortError(caught)) return
+      setOverviewExportError(
+        errorMessage(caught, 'Не удалось экспортировать статистику прослушиваний.'),
+      )
+    } finally {
+      setIsOverviewExporting(false)
+    }
+  }
+
+  async function handleRecommendationsExport() {
+    if (isRecommendationsExporting) return
+    setIsRecommendationsExporting(true)
+    setRecommendationsExportError(null)
+    try {
+      const file = await client.downloadRecommendationExport(days)
+      triggerBlobDownload(file.blob, file.filename)
+    } catch (caught) {
+      if (isAbortError(caught)) return
+      setRecommendationsExportError(
+        errorMessage(caught, 'Не удалось экспортировать статистику рекомендаций.'),
+      )
+    } finally {
+      setIsRecommendationsExporting(false)
+    }
+  }
+
+  function handleSettingsSaved(updated: RecommendationSettings) {
+    hasSettingsRef.current = true
+    setRecommendationSettings(updated)
+    setSettingsError(null)
   }
 
   function retryOverview() {
     setOverviewTick((value) => value + 1)
+  }
+
+  function retryRecommendations() {
+    setRecommendationsTick((value) => value + 1)
+  }
+
+  function retryEvents() {
+    setEventsTick((value) => value + 1)
+  }
+
+  function retrySettings() {
+    setSettingsTick((value) => value + 1)
   }
 
   function retryInvites() {
@@ -198,10 +490,24 @@ export function Dashboard({ client, user, onLogout }: DashboardProps) {
 
   function refreshAll() {
     setOverviewTick((value) => value + 1)
+    setRecommendationsTick((value) => value + 1)
+    setEventsTick((value) => value + 1)
+    setSettingsTick((value) => value + 1)
     setInvitesTick((value) => value + 1)
   }
 
-  const isHeaderBusy = isOverviewLoading || isOverviewRefreshing || isInvitesLoading
+  const isHeaderBusy =
+    isOverviewLoading ||
+    isOverviewRefreshing ||
+    isRecommendationsLoading ||
+    isRecommendationsRefreshing ||
+    isEventsLoading ||
+    isLoadingMoreEvents ||
+    isSettingsLoading ||
+    isSettingsRefreshing ||
+    isInvitesLoading ||
+    isLoadingMoreInvites
+  const hasMoreEvents = hasLoadedEvents && eventsOffset < eventsTotal
   const hasMoreInvites = hasLoadedInvites && invitesOffset < invitesTotal
   const initial = (user.username.trim().charAt(0) || 'A').toUpperCase()
 
@@ -227,6 +533,22 @@ export function Dashboard({ client, user, onLogout }: DashboardProps) {
           >
             <LayoutDashboard size={18} aria-hidden="true" />
             Обзор
+          </a>
+          <a
+            href="#recommendations"
+            className={`sidebar__link${activeSection === 'recommendations' ? ' sidebar__link--active' : ''}`}
+            onClick={() => setActiveSection('recommendations')}
+          >
+            <Sparkles size={18} aria-hidden="true" />
+            Рекомендации
+          </a>
+          <a
+            href="#settings"
+            className={`sidebar__link${activeSection === 'settings' ? ' sidebar__link--active' : ''}`}
+            onClick={() => setActiveSection('settings')}
+          >
+            <SlidersHorizontal size={18} aria-hidden="true" />
+            Настройки рекомендаций
           </a>
           <a
             href="#invites"
@@ -300,20 +622,38 @@ export function Dashboard({ client, user, onLogout }: DashboardProps) {
               <h2 id="overview-title">Обзор прослушиваний</h2>
               <p>Ключевые метрики за выбранный период.</p>
             </div>
-            <div className="period-switch" role="group" aria-label="Период аналитики">
-              {ADMIN_PERIOD_OPTIONS.map((option) => (
-                <button
-                  key={option}
-                  type="button"
-                  className={`period-switch__button${days === option ? ' period-switch__button--active' : ''}`}
-                  aria-pressed={days === option}
-                  onClick={() => handlePeriodChange(option)}
-                >
-                  {periodLabel(option)}
-                </button>
-              ))}
+            <div className="section-heading__actions">
+              <button
+                type="button"
+                className="button button--secondary"
+                onClick={handleOverviewExport}
+                disabled={isOverviewExporting}
+                aria-busy={isOverviewExporting}
+              >
+                {isOverviewExporting ? (
+                  <LoaderCircle className="spin" size={17} aria-hidden="true" />
+                ) : (
+                  <Download size={17} aria-hidden="true" />
+                )}
+                {isOverviewExporting ? 'Экспортируем…' : 'Экспорт CSV'}
+              </button>
+              <div className="period-switch" role="group" aria-label="Период аналитики">
+                {ADMIN_PERIOD_OPTIONS.map((option) => (
+                  <button
+                    key={option}
+                    type="button"
+                    className={`period-switch__button${days === option ? ' period-switch__button--active' : ''}`}
+                    aria-pressed={days === option}
+                    onClick={() => handlePeriodChange(option)}
+                  >
+                    {periodLabel(option)}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
+
+          {overviewExportError ? <ErrorBanner message={overviewExportError} /> : null}
 
           {overview === null ? (
             overviewError ? (
@@ -327,7 +667,44 @@ export function Dashboard({ client, user, onLogout }: DashboardProps) {
               <OverviewContent overview={overview} />
             </>
           )}
+
+          <ListeningEventsSection
+            events={events}
+            total={eventsTotal}
+            hasLoaded={hasLoadedEvents}
+            isLoading={isEventsLoading}
+            isLoadingMore={isLoadingMoreEvents}
+            hasMore={hasMoreEvents}
+            error={eventsError}
+            eventType={eventTypeFilter}
+            searchInput={eventSearchInput}
+            onEventTypeChange={handleEventTypeChange}
+            onSearchInputChange={setEventSearchInput}
+            onSearchSubmit={handleEventSearchSubmit}
+            onRetry={retryEvents}
+            onLoadMore={loadMoreEvents}
+          />
         </section>
+
+        <RecommendationsSection
+          stats={recommendationStats}
+          days={days}
+          isLoading={isRecommendationsLoading}
+          error={recommendationsError}
+          isExporting={isRecommendationsExporting}
+          exportError={recommendationsExportError}
+          onRetry={retryRecommendations}
+          onExport={handleRecommendationsExport}
+        />
+
+        <RecommendationSettingsSection
+          client={client}
+          settings={recommendationSettings}
+          isLoading={isSettingsLoading || isSettingsRefreshing}
+          error={settingsError}
+          onRetry={retrySettings}
+          onSaved={handleSettingsSaved}
+        />
 
         <InvitesSection
           client={client}
@@ -461,6 +838,8 @@ function OverviewContent({ overview }: { overview: AdminOverview }) {
         <EventBreakdown eventTypes={overview.eventTypes} />
       </div>
 
+      <HourlyActivityChart hourly={overview.hourly} />
+      <TopArtists artists={overview.topArtists} />
       <TopTracks tracks={overview.topTracks} />
     </div>
   )

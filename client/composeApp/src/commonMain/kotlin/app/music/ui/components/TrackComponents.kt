@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.music.domain.Track
 import app.music.domain.TrackDownload
+import app.music.ui.LocalAppStrings
 import app.music.ui.formatDuration
 import coil3.compose.AsyncImage
 
@@ -42,8 +43,9 @@ fun TrackCover(
     track: Track,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 12.dp,
-    contentDescription: String? = "Обложка трека ${track.title}",
+    contentDescription: String? = null,
 ) {
+    val strings = LocalAppStrings.current
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
@@ -58,7 +60,7 @@ fun TrackCover(
         )
         AsyncImage(
             model = track.coverUrl.ifBlank { null },
-            contentDescription = contentDescription,
+            contentDescription = contentDescription ?: strings.common.trackCover(track.title),
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize(),
         )
@@ -79,8 +81,9 @@ fun TrackRow(
     likePending: Boolean = false,
     onToggleLike: (() -> Unit)? = null,
 ) {
-    val title = track.title.ifBlank { "Без названия" }
-    val artist = track.artist.ifBlank { "Неизвестный исполнитель" }
+    val strings = LocalAppStrings.current
+    val title = track.title.ifBlank { strings.common.unnamedTrack }
+    val artist = track.artist.ifBlank { strings.common.unknownArtist }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -88,7 +91,7 @@ fun TrackRow(
             .then(
                 if (onClick != null) {
                     Modifier.clickable(
-                        onClickLabel = "Воспроизвести $title",
+                        onClickLabel = strings.common.playTrack(title),
                         onClick = onClick,
                     )
                 } else {
@@ -140,7 +143,7 @@ fun TrackRow(
             if (isCurrent) {
                 Icon(
                     imageVector = Icons.Rounded.PlayArrow,
-                    contentDescription = "Сейчас играет",
+                    contentDescription = strings.common.currentlyPlaying,
                     modifier = Modifier.size(18.dp),
                     tint = MaterialTheme.colorScheme.primary,
                 )
@@ -178,9 +181,9 @@ fun TrackRow(
                             Icons.Rounded.FavoriteBorder
                         },
                         contentDescription = if (isLiked) {
-                            "Убрать из понравившихся"
+                            strings.common.removeFromFavorites
                         } else {
-                            "Добавить в понравившиеся"
+                            strings.common.addToFavorites
                         },
                         tint = if (isLiked) {
                             MaterialTheme.colorScheme.primary
@@ -196,7 +199,7 @@ fun TrackRow(
             IconButton(onClick = onAddToPlaylist) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
-                    contentDescription = "Добавить в плейлист",
+                    contentDescription = strings.common.addToPlaylist,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

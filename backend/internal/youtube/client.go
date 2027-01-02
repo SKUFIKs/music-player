@@ -36,6 +36,9 @@ const (
 		"(Linux; U; Android 12; en_US; Quest 3 Build/SQ3A.220605.009.A1; Cronet/58.0.2991.0) gzip"
 	iosUserAgent = "com.google.ios.youtube/20.10.4 " +
 		"(iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+	iosProducerClientVersion = "0.147.945"
+	iosProducerUserAgent     = "com.google.ios.youtubeproducer/" + iosProducerClientVersion +
+		" (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 
 	maxInnerTubeResponseBytes = 8 << 20
 	maxErrorBodyBytes         = 4 << 10
@@ -83,10 +86,24 @@ type playerProfile struct {
 	client    innerTubeClient
 }
 
-// playerProfiles are tried in order. IOS is the primary client because
-// ANDROID_VR currently answers many server IPs with LOGIN_REQUIRED; it remains
-// a fallback in case YouTube changes which client is accepted.
+// playerProfiles are tried in order. IOS_PRODUCER is primary because its
+// direct audio URLs do not hit the 1 MiB GVS Range limit observed on
+// PO-token-gated IOS streams. Standard IOS and ANDROID_VR remain fallbacks.
 var playerProfiles = []playerProfile{
+	{
+		clientID:  "92",
+		userAgent: iosProducerUserAgent,
+		client: innerTubeClient{
+			ClientName:    "IOS_PRODUCER",
+			ClientVersion: iosProducerClientVersion,
+			HL:            "en",
+			GL:            "US",
+			DeviceMake:    "Apple",
+			DeviceModel:   "iPhone16,2",
+			OSName:        "iPhone",
+			OSVersion:     "18.3.2.22D82",
+		},
+	},
 	{
 		clientID:  "5",
 		userAgent: iosUserAgent,

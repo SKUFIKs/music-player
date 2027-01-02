@@ -20,6 +20,7 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -164,6 +165,19 @@ class MusicApiClient(
         )
     }
 
+    /** Permanently bans an artist and all of their tracks for this user. */
+    suspend fun banArtist(artistId: String) {
+        val normalized = artistId.trim()
+        authorized(
+            request = { accessToken ->
+                httpClient.post(url("/api/v1/dislikes/artist/${normalized.encodeURLPathPart()}")) {
+                    withBearer(accessToken)
+                }
+            },
+            parse = { Unit },
+        )
+    }
+
     suspend fun ingestEvents(events: List<ListeningEventDto>): EventsIngestedResponseDto =
         authorized(
             request = { accessToken ->
@@ -233,6 +247,24 @@ class MusicApiClient(
                 httpClient.get(url("/api/v1/recommendations/wave")) {
                     withBearer(accessToken)
                     parameter("limit", limit)
+                }
+            },
+            parse = { it.body() },
+        )
+
+    /** Requests the next Stage 4 wave batch for a live session. */
+    suspend fun recommendationWave(
+        limit: Int,
+        sessionId: String?,
+    ): RecommendationWaveResponseDto =
+        authorized(
+            request = { accessToken ->
+                httpClient.get(url("/api/v1/wave/next")) {
+                    withBearer(accessToken)
+                    parameter("limit", limit)
+                    if (!sessionId.isNullOrBlank()) {
+                        parameter("session_id", sessionId)
+                    }
                 }
             },
             parse = { it.body() },

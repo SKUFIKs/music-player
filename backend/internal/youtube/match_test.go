@@ -54,3 +54,22 @@ func TestSelectBestMatchHandlesFeatWithTitleVariants(t *testing.T) {
 		t.Fatalf("match = %s, want drac0000001", match.VideoID)
 	}
 }
+
+func TestSelectBestMatchRejectsDifferentArtistAndWordSuffix(t *testing.T) {
+	candidates := []Track{
+		{VideoID: "cassetter01", Title: "Flashback", Artist: "Cassetter", DurationSec: 262},
+	}
+	if match, ok := SelectBestMatch("Flashbacks", "Craspore", 262, candidates); ok {
+		t.Fatalf("SelectBestMatch() = %+v, want no match for a different artist", match)
+	}
+}
+
+func TestSelectBestMatchIgnoresRadioEditWordOrder(t *testing.T) {
+	candidates := []Track{
+		{VideoID: "feder000001", Title: "Blind [Radio Edit] (feat. Emmi)", Artist: "Feder", DurationSec: 194},
+	}
+	match, ok := SelectBestMatch("Blind (feat. Emmi) (Radio Edit)", "Feder", 194, candidates)
+	if !ok || match.VideoID != "feder000001" {
+		t.Fatalf("SelectBestMatch() = (%+v, %v), want feder000001", match, ok)
+	}
+}

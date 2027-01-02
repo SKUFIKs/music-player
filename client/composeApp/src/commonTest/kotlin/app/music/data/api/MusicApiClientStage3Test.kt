@@ -103,6 +103,59 @@ class MusicApiClientStage3Test {
     }
 
     @Test
+    fun recommendationWaveSessionUsesWaveNextAndMapsSessionId() = runTest {
+        val harness = ApiTestHarness { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            assertEquals("/api/v1/wave/next", request.url.encodedPath)
+            assertEquals("10", request.url.parameters["limit"])
+            assertEquals("sess-1", request.url.parameters["session_id"])
+            assertEquals("Bearer access-1", request.headers["Authorization"])
+            respond(
+                content = """
+                    {
+                      "batch_id":"batch-2",
+                      "session_id":"sess-1",
+                      "cold_start":false,
+                      "items":[]
+                    }
+                """.trimIndent(),
+                status = HttpStatusCode.OK,
+                headers = jsonHeaders(),
+            )
+        }
+        try {
+            val api = MusicApiClient(harness.httpClient, storeWithTokens())
+            val wave = api.recommendationWave(limit = 10, sessionId = "sess-1")
+            assertEquals("sess-1", wave.sessionId)
+            assertEquals("batch-2", wave.batchId)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun banArtistPostsArtistIdWithBearer() = runTest {
+        val harness = ApiTestHarness { request ->
+            assertEquals(HttpMethod.Post, request.method)
+            assertEquals("/api/v1/dislikes/artist/artist-1", request.url.encodedPath)
+            assertEquals("Bearer access-1", request.headers["Authorization"])
+            respond(content = "", status = HttpStatusCode.NoContent)
+        }
+        try {
+            val api = MusicApiClient(harness.httpClient, storeWithTokens())
+
+            api.banArtist(" artist-1 ")
+
+            assertEquals(
+                listOf("/api/v1/dislikes/artist/artist-1"),
+                harness.requests.map { it.path },
+            )
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
     fun submitRelatedTracksPostsProviderAndItemsAndMapsAccepted() = runTest {
         val harness = ApiTestHarness { request ->
             assertEquals(HttpMethod.Post, request.method)

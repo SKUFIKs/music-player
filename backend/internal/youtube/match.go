@@ -37,11 +37,17 @@ func SelectBestMatch(
 				continue
 			}
 		}
-		score := titleMatchScore(normalizeMatchText(candidate.Title), titleTarget) +
-			artistMatchScore(normalizeMatchText(candidate.Artist), artistTarget)
-		if score <= 0 {
+		titleScore := titleMatchScore(normalizeMatchText(candidate.Title), titleTarget)
+		artistScore := artistMatchScore(normalizeMatchText(candidate.Artist), artistTarget)
+		if titleScore <= 0 {
 			continue
 		}
+		if artistTarget != "" &&
+			artistScore <= 0 &&
+			!isGenericArtist(normalizeMatchText(candidate.Artist)) {
+			continue
+		}
+		score := titleScore + artistScore
 		if score > bestScore || (score == bestScore && distance < bestDistance) {
 			bestIndex = index
 			bestScore = score
@@ -75,7 +81,7 @@ func titleMatchScore(candidate, target string) int {
 		return 0
 	case candidate == target:
 		return 100
-	case strings.Contains(candidate, target) || strings.Contains(target, candidate):
+	case containsAsWords(candidate, target) || containsAsWords(target, candidate):
 		return 50
 	}
 	common := commonTokenCount(candidate, target)
@@ -95,10 +101,43 @@ func artistMatchScore(candidate, target string) int {
 		return 0
 	case candidate == target:
 		return 40
-	case strings.Contains(candidate, target) || strings.Contains(target, candidate):
+	case containsAsWords(candidate, target) || containsAsWords(target, candidate):
 		return 20
+	}
+	if common := commonTokenCount(candidate, target); common > 0 {
+		return 15
+	}
+	return 0
+}
+
+func containsAsWords(haystack, needle string) bool {
+	if needle == "" {
+		return false
+	}
+	start := 0
+	for start <= len(haystack)-len(needle) {
+		index := strings.Index(haystack[start:], needle)
+		if index < 0 {
+			return false
+		}
+		position := start + index
+		end := position + len(needle)
+		leftBoundary := position == 0 || haystack[position-1] == ' '
+		rightBoundary := end == len(haystack) || haystack[end] == ' '
+		if leftBoundary && rightBoundary {
+			return true
+		}
+		start = position + 1
+	}
+	return false
+}
+
+func isGenericArtist(value string) bool {
+	switch value {
+	case "unknown artist", "topic", "various artists", "va", "unknown":
+		return true
 	default:
-		return 0
+		return false
 	}
 }
 

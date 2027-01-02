@@ -16,6 +16,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.music.domain.AudioPlayerController
+import app.music.domain.AppLanguage
 import app.music.domain.AudioStreamOption
 import app.music.domain.ListeningEvent
 import app.music.domain.MusicRepository
@@ -23,9 +24,12 @@ import app.music.domain.PlaybackState
 import app.music.domain.PlaybackStatus
 import app.music.domain.QueueItem
 import app.music.domain.ResolvedAudioStream
+import app.music.domain.SettingsRepository
 import app.music.domain.Track
 import app.music.domain.TrackDownloadManager
 import app.music.extractor.AudioSourceProvider
+import app.music.ui.AppStrings
+import app.music.ui.stringsFor
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
 import kotlin.coroutines.cancellation.CancellationException
@@ -50,6 +54,7 @@ class AndroidAudioPlayerController(
     private val audioSourceProvider: AudioSourceProvider,
     private val musicRepository: MusicRepository,
     private val trackDownloadManager: TrackDownloadManager,
+    private val settingsRepository: SettingsRepository,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AudioPlayerController {
     private val appContext = context.applicationContext
@@ -87,6 +92,10 @@ class AndroidAudioPlayerController(
     private var activeCandidateIndex: Int = -1
     private var freshRecoveryAttempts: Int = 0
     private var recoveryJob: Job? = null
+
+    private fun playerStrings(): AppStrings = stringsFor(
+        runCatching { settingsRepository.language() }.getOrDefault(AppLanguage.RUSSIAN),
+    )
 
     private val nextHandler: () -> Unit = {
         if (!released) scope.launch { next() }
@@ -156,9 +165,10 @@ class AndroidAudioPlayerController(
                         _state.update {
                             it.copy(
                                 status = PlaybackStatus.ERROR,
-                                errorMessage =
-                                    "Не удалось подключиться к сервису воспроизведения: " +
-                                        (cause.message ?: "неизвестная ошибка"),
+                                errorMessage = playerStrings().messages
+                                    .playbackServiceConnectFailed(
+                                        cause.message ?: playerStrings().common.unknown,
+                                    ),
                             )
                         }
                     }
@@ -204,6 +214,47 @@ class AndroidAudioPlayerController(
                 prefetched = null,
                 queueChanged = true,
             )
+        }
+    }
+
+    override suspend fun replaceQueue(items: List<QueueItem>, startIndex: Int) {
+        withContext(Dispatchers.Main.immediate) {
+            if (released) return@withContext
+            val plan = PlaybackQueuePlanner.planQueue(items, startIndex) ?: return@withContext
+            val snapshot = _state.value
+            val currentItem = snapshot.queueItems.getOrNull(snapshot.currentIndex)
+            val keepsCurrentPlayback = snapshot.currentTrack != null &&
+                currentItem != null &&
+                currentItem.recommendationId == plan.currentItem.recommendationId &&
+                PlaybackQueuePlanner.sameTrack(currentItem.track, plan.currentItem.track)
+            if (!keepsCurrentPlayback) {
+                startPlanned(
+                    plan = plan,
+                    manualSwitch = true,
+                    prefetched = null,
+                    queueChanged = true,
+                )
+                return@withContext
+            }
+
+            queueRevision++
+            resetPrefetchState()
+            _state.update { latest ->
+                if (latest.currentTrack == null) {
+                    latest
+                } else {
+                    latest.copy(
+                        queue = plan.queue,
+                        queueItems = plan.queueItems,
+                        currentIndex = plan.currentIndex,
+                        currentTrack = plan.currentTrack,
+                        currentRecommendationId = plan.currentItem.recommendationId
+                            ?.takeIf { it.isNotBlank() },
+                    )
+                }
+            }
+            maybeStartPrefetch(_state.value)
+            schedulePrefetchTimer(_state.value)
         }
     }
 
@@ -499,7 +550,7 @@ class AndroidAudioPlayerController(
             val stream = resolvePlaybackStream(requestedTrack)
             if (launchGeneration != generation || released) return
             if (stream.url.isBlank() || stream.playableCandidates.isEmpty()) {
-                throw IllegalStateException("Не удалось получить ссылку на аудиопоток")
+                throw IllegalStateException(playerStrings().messages.playbackStreamLinkFailed)
             }
 
             val resolvedTrack = stream.resolvedTrack ?: requestedTrack
@@ -522,7 +573,7 @@ class AndroidAudioPlayerController(
             if (launchGeneration == generation && !released) {
                 failPlayback(
                     error.message?.takeIf { it.isNotBlank() }
-                        ?: "Не удалось подготовить трек к воспроизведению",
+                        ?: playerStrings().messages.playbackPrepareFailed,
                 )
             }
         }
@@ -560,7 +611,7 @@ class AndroidAudioPlayerController(
         if (launchGeneration != generation || released) return
         val playable = stream.playableCandidates
         if (stream.url.isBlank() || playable.isEmpty()) {
-            throw IllegalStateException("Не удалось получить ссылку на аудиопоток")
+            throw IllegalStateException(playerStrings().messages.playbackStreamLinkFailed)
         }
         recoveryJob?.cancel()
         recoveryJob = null
@@ -866,7 +917,7 @@ class AndroidAudioPlayerController(
                 if (released || expectedGeneration != generation) return@launch
                 val candidates = fresh.playableCandidates
                 if (fresh.url.isBlank() || candidates.isEmpty()) {
-                    error("Не удалось получить свежий аудиопоток")
+                    error(playerStrings().messages.freshStreamFailed)
                 }
                 val resolvedTrack = fresh.resolvedTrack ?: track
                 applyResolvedTrack(snapshot.currentIndex, resolvedTrack)
@@ -890,7 +941,7 @@ class AndroidAudioPlayerController(
                     } else {
                         failPlayback(
                             formatPlaybackErrorMessage(error.errorCodeName, httpStatus) +
-                                " · повторный резолв не удался",
+                                playerStrings().messages.reResolveFailedSuffix,
                         )
                     }
                 }

@@ -165,6 +165,7 @@ data class RecommendationWaveResponseDto(
     @SerialName("batch_id") val batchId: String,
     @SerialName("cold_start") val coldStart: Boolean = false,
     val items: List<RecommendationItemDto> = emptyList(),
+    @SerialName("session_id") val sessionId: String? = null,
 )
 
 @Serializable

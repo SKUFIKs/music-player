@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/csv"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"music-player-backend/internal/domain"
 )
@@ -18,9 +21,24 @@ type fakeAdmin struct {
 
 	overviewFn func(context.Context, int) (domain.AdminOverview, error)
 	invitesFn  func(context.Context, int, int) (domain.AdminInvitePage, error)
+	eventsFn   func(
+		context.Context,
+		domain.AdminListeningEventFilter,
+	) (domain.AdminListeningEventPage, error)
+	listeningExportFn func(
+		context.Context,
+		int,
+		func(domain.AdminListeningExportRow) error,
+	) error
+	recommendationExportFn func(
+		context.Context,
+		int,
+		func(domain.AdminRecommendationExportRow) error,
+	) error
 
 	overviewCalls int
 	invitesCalls  int
+	eventsCalls   int
 	lastDays      int
 	lastLimit     int
 	lastOffset    int
@@ -54,6 +72,46 @@ func (f *fakeAdmin) ListInvites(
 	return fn(ctx, limit, offset)
 }
 
+func (f *fakeAdmin) ListeningEvents(
+	ctx context.Context,
+	filter domain.AdminListeningEventFilter,
+) (domain.AdminListeningEventPage, error) {
+	f.mu.Lock()
+	f.eventsCalls++
+	fn := f.eventsFn
+	f.mu.Unlock()
+	if fn == nil {
+		return domain.AdminListeningEventPage{
+			Items:  []domain.AdminListeningEvent{},
+			Limit:  filter.Limit,
+			Offset: filter.Offset,
+		}, nil
+	}
+	return fn(ctx, filter)
+}
+
+func (f *fakeAdmin) StreamListeningExport(
+	ctx context.Context,
+	days int,
+	emit func(domain.AdminListeningExportRow) error,
+) error {
+	if f.listeningExportFn == nil {
+		return nil
+	}
+	return f.listeningExportFn(ctx, days, emit)
+}
+
+func (f *fakeAdmin) StreamRecommendationExport(
+	ctx context.Context,
+	days int,
+	emit func(domain.AdminRecommendationExportRow) error,
+) error {
+	if f.recommendationExportFn == nil {
+		return nil
+	}
+	return f.recommendationExportFn(ctx, days, emit)
+}
+
 func (f *fakeAdmin) stats() (overviewCalls, invitesCalls, days, limit, offset int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -64,6 +122,9 @@ func TestAdminEndpointsRequireAuthenticationAndAdminRole(t *testing.T) {
 	endpoints := []string{
 		"/api/v1/admin/overview",
 		"/api/v1/admin/invites",
+		"/api/v1/admin/listening/events",
+		"/api/v1/admin/listening/export",
+		"/api/v1/admin/recommendations/export",
 	}
 
 	for _, target := range endpoints {
@@ -208,6 +269,9 @@ func TestAdminOverviewSuccessSerialization(t *testing.T) {
 					ListeningMinutes: 42.5,
 				},
 			},
+			Hourly: []domain.AdminHourlyStat{
+				{Hour: 14, Events: 3, ActiveListeners: 2, ListeningMinutes: 4.5},
+			},
 			EventTypes: []domain.AdminEventTypeStat{
 				{EventType: domain.EventPlayComplete, Count: 9, Share: 0.45},
 			},
@@ -222,6 +286,16 @@ func TestAdminOverviewSuccessSerialization(t *testing.T) {
 					Repeats:          2,
 					Likes:            1,
 					Dislikes:         1,
+					UniqueListeners:  3,
+					ListeningMinutes: 12.25,
+				},
+			},
+			TopArtists: []domain.AdminTopArtist{
+				{
+					Artist:           "Artist",
+					Events:           12,
+					PlayComplete:     5,
+					Skips:            3,
 					UniqueListeners:  3,
 					ListeningMinutes: 12.25,
 				},
@@ -264,6 +338,10 @@ func TestAdminOverviewSuccessSerialization(t *testing.T) {
 	if len(body.Daily) != 1 || body.Daily[0].Date != "2026-12-25" || body.Daily[0].ListeningMinutes != 42.5 {
 		t.Errorf("daily = %+v", body.Daily)
 	}
+	if len(body.Hourly) != 1 || body.Hourly[0].Hour != 14 || body.Hourly[0].Events != 3 ||
+		body.Hourly[0].ActiveListeners != 2 || body.Hourly[0].ListeningMinutes != 4.5 {
+		t.Errorf("hourly = %+v", body.Hourly)
+	}
 	if len(body.EventTypes) != 1 || body.EventTypes[0].EventType != "play_complete" || body.EventTypes[0].Count != 9 || body.EventTypes[0].Share != 0.45 {
 		t.Errorf("event_types = %+v", body.EventTypes)
 	}
@@ -275,6 +353,12 @@ func TestAdminOverviewSuccessSerialization(t *testing.T) {
 		top.Events != 12 || top.PlayComplete != 5 || top.Skips != 3 || top.Repeats != 2 ||
 		top.Likes != 1 || top.Dislikes != 1 || top.UniqueListeners != 3 || top.ListeningMinutes != 12.25 {
 		t.Errorf("top track = %+v", top)
+	}
+	if len(body.TopArtists) != 1 || body.TopArtists[0].Artist != "Artist" ||
+		body.TopArtists[0].Events != 12 || body.TopArtists[0].PlayComplete != 5 ||
+		body.TopArtists[0].Skips != 3 || body.TopArtists[0].UniqueListeners != 3 ||
+		body.TopArtists[0].ListeningMinutes != 12.25 {
+		t.Errorf("top artists = %+v", body.TopArtists)
 	}
 }
 
@@ -523,4 +607,319 @@ func TestAdminServiceErrorsMapToResponses(t *testing.T) {
 
 		assertAPIError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
 	})
+}
+
+func TestAdminListeningEventsFilterAndSerialization(t *testing.T) {
+	env := newTestEnv(t)
+	env.tokens.principal.Role = domain.RoleAdmin
+	userID := uuid.MustParse("11111111-1111-7111-8111-111111111111")
+	trackID := uuid.MustParse("22222222-2222-7222-8222-222222222222")
+	recommendationID := uuid.MustParse("33333333-3333-7333-8333-333333333333")
+	createdAt := time.Date(2026, 12, 25, 12, 30, 0, 0, time.UTC)
+	var gotFilter domain.AdminListeningEventFilter
+	env.admin.eventsFn = func(
+		_ context.Context,
+		filter domain.AdminListeningEventFilter,
+	) (domain.AdminListeningEventPage, error) {
+		gotFilter = filter
+		return domain.AdminListeningEventPage{
+			Items: []domain.AdminListeningEvent{
+				{
+					ID:               42,
+					CreatedAt:        createdAt,
+					UserID:           userID,
+					Username:         "alice",
+					TrackID:          trackID,
+					Artist:           "Artist",
+					Title:            "Title",
+					EventType:        domain.EventSkip,
+					ListenPercent:    17,
+					RecommendationID: &recommendationID,
+				},
+			},
+			Total:  1,
+			Limit:  5,
+			Offset: 10,
+		}, nil
+	}
+
+	rec := env.requestWithBearer(
+		http.MethodGet,
+		"/api/v1/admin/listening/events?days=7&limit=5&offset=10&event_type=skip&search=%20rock%20",
+		"",
+		"Bearer valid-token",
+	)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+	}
+	if gotFilter.Days != 7 || gotFilter.Limit != 5 || gotFilter.Offset != 10 ||
+		gotFilter.EventType != "skip" || gotFilter.Search != "rock" {
+		t.Errorf("filter = %+v", gotFilter)
+	}
+	body := decodeBody[adminListeningEventsResponse](t, rec)
+	if body.Total != 1 || body.Limit != 5 || body.Offset != 10 || len(body.Items) != 1 {
+		t.Fatalf("page = %+v", body)
+	}
+	item := body.Items[0]
+	if item.ID != 42 || item.CreatedAt != "2026-12-25T12:30:00Z" ||
+		item.UserID != userID.String() || item.Username != "alice" ||
+		item.TrackID != trackID.String() || item.Artist != "Artist" ||
+		item.Title != "Title" || item.EventType != "skip" || item.ListenPercent != 17 ||
+		item.RecommendationID == nil || *item.RecommendationID != recommendationID.String() {
+		t.Errorf("event = %+v", item)
+	}
+
+	defaultsEnv := newTestEnv(t)
+	defaultsEnv.tokens.principal.Role = domain.RoleAdmin
+	rec = defaultsEnv.requestWithBearer(
+		http.MethodGet,
+		"/api/v1/admin/listening/events",
+		"",
+		"Bearer valid-token",
+	)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("defaults status = %d, want 200", rec.Code)
+	}
+}
+
+func TestAdminListeningEventsQueryValidation(t *testing.T) {
+	targets := []string{
+		"/api/v1/admin/listening/events?days=0",
+		"/api/v1/admin/listening/events?days=366",
+		"/api/v1/admin/listening/events?limit=abc",
+		"/api/v1/admin/listening/events?limit=0",
+		"/api/v1/admin/listening/events?limit=101",
+		"/api/v1/admin/listening/events?offset=-1",
+		"/api/v1/admin/listening/events?event_type=pause",
+		"/api/v1/admin/listening/events?search=" + strings.Repeat("a", domain.MaxAdminListeningSearchLen+1),
+	}
+	for _, target := range targets {
+		t.Run(target, func(t *testing.T) {
+			env := newTestEnv(t)
+			env.tokens.principal.Role = domain.RoleAdmin
+			called := false
+			env.admin.eventsFn = func(
+				context.Context,
+				domain.AdminListeningEventFilter,
+			) (domain.AdminListeningEventPage, error) {
+				called = true
+				return domain.AdminListeningEventPage{}, nil
+			}
+
+			rec := env.requestWithBearer(http.MethodGet, target, "", "Bearer valid-token")
+
+			assertAPIError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+			if called {
+				t.Fatal("service called after invalid query")
+			}
+		})
+	}
+}
+
+func TestAdminListeningExportCSV(t *testing.T) {
+	env := newTestEnv(t)
+	env.tokens.principal.Role = domain.RoleAdmin
+	userID := uuid.MustParse("11111111-1111-7111-8111-111111111111")
+	trackID := uuid.MustParse("22222222-2222-7222-8222-222222222222")
+	recommendationID := uuid.MustParse("33333333-3333-7333-8333-333333333333")
+	createdAt := time.Date(2026, 12, 25, 12, 30, 0, 0, time.UTC)
+	var gotDays int
+	env.admin.listeningExportFn = func(
+		_ context.Context,
+		days int,
+		emit func(domain.AdminListeningExportRow) error,
+	) error {
+		gotDays = days
+		return emit(domain.AdminListeningExportRow{
+			EventID:          42,
+			CreatedAt:        createdAt,
+			UserID:           userID,
+			Username:         "=cmd",
+			TrackID:          trackID,
+			Artist:           "+evil",
+			Title:            "-title",
+			EventType:        domain.EventPlayComplete,
+			ListenPercent:    100,
+			RecommendationID: &recommendationID,
+		})
+	}
+
+	rec := env.requestWithBearer(
+		http.MethodGet,
+		"/api/v1/admin/listening/export?days=7&format=csv",
+		"",
+		"Bearer valid-token",
+	)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+	}
+	if gotDays != 7 {
+		t.Errorf("days = %d, want 7", gotDays)
+	}
+	if got := rec.Header().Get("Content-Type"); got != "text/csv; charset=utf-8" {
+		t.Errorf("content-type = %q", got)
+	}
+	if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="listening-7d.csv"` {
+		t.Errorf("content-disposition = %q", got)
+	}
+	rows, err := csv.NewReader(strings.NewReader(rec.Body.String())).ReadAll()
+	if err != nil {
+		t.Fatalf("parse CSV: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2: %v", len(rows), rows)
+	}
+	wantHeader := []string{
+		"event_id", "created_at", "user_id", "username", "track_id", "artist",
+		"title", "event_type", "listen_percent", "recommendation_id",
+	}
+	if strings.Join(rows[0], ",") != strings.Join(wantHeader, ",") {
+		t.Errorf("header = %v, want %v", rows[0], wantHeader)
+	}
+	wantRow := []string{
+		"42",
+		"2026-12-25T12:30:00Z",
+		userID.String(),
+		"'=cmd",
+		trackID.String(),
+		"'+evil",
+		"'-title",
+		"play_complete",
+		"100",
+		recommendationID.String(),
+	}
+	if strings.Join(rows[1], ",") != strings.Join(wantRow, ",") {
+		t.Errorf("row = %v, want %v", rows[1], wantRow)
+	}
+}
+
+func TestAdminRecommendationExportCSV(t *testing.T) {
+	env := newTestEnv(t)
+	env.tokens.principal.Role = domain.RoleAdmin
+	userID := uuid.MustParse("11111111-1111-7111-8111-111111111111")
+	trackID := uuid.MustParse("22222222-2222-7222-8222-222222222222")
+	recommendationID := uuid.MustParse("33333333-3333-7333-8333-333333333333")
+	batchID := uuid.MustParse("44444444-4444-7444-8444-444444444444")
+	shownAt := time.Date(2026, 12, 25, 12, 30, 0, 0, time.UTC)
+	env.admin.recommendationExportFn = func(
+		_ context.Context,
+		days int,
+		emit func(domain.AdminRecommendationExportRow) error,
+	) error {
+		if days != 30 {
+			t.Errorf("days = %d, want 30", days)
+		}
+		return emit(domain.AdminRecommendationExportRow{
+			ShownAt:          shownAt,
+			UserID:           userID,
+			Username:         "alice",
+			RecommendationID: recommendationID,
+			BatchID:          batchID,
+			TrackID:          &trackID,
+			Artist:           "Artist",
+			Title:            "=Title",
+			SourceBucket:     domain.RecoBucketFamiliar,
+			GraphProvider:    domain.RecoProviderNone,
+			RankPosition:     2,
+			PredictedScore:   1.25,
+			PlayComplete:     3,
+			Skips:            1,
+			Likes:            2,
+			Dislikes:         0,
+		})
+	}
+
+	rec := env.requestWithBearer(
+		http.MethodGet,
+		"/api/v1/admin/recommendations/export?days=30",
+		"",
+		"Bearer valid-token",
+	)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+	}
+	if got := rec.Header().Get("Content-Disposition"); got != `attachment; filename="recommendations-30d.csv"` {
+		t.Errorf("content-disposition = %q", got)
+	}
+	rows, err := csv.NewReader(strings.NewReader(rec.Body.String())).ReadAll()
+	if err != nil {
+		t.Fatalf("parse CSV: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want 2: %v", len(rows), rows)
+	}
+	if len(rows[1]) != 16 {
+		t.Fatalf("row columns = %d, want 16: %v", len(rows[1]), rows[1])
+	}
+	if rows[1][0] != "2026-12-25T12:30:00Z" || rows[1][2] != "alice" ||
+		rows[1][3] != recommendationID.String() || rows[1][4] != batchID.String() ||
+		rows[1][5] != trackID.String() || rows[1][7] != "'=Title" ||
+		rows[1][8] != "familiar" || rows[1][9] != "none" ||
+		rows[1][10] != "2" || rows[1][12] != "3" || rows[1][13] != "1" ||
+		rows[1][14] != "2" || rows[1][15] != "0" {
+		t.Errorf("row = %v", rows[1])
+	}
+}
+
+func TestAdminExportRejectsUnsupportedFormat(t *testing.T) {
+	for _, target := range []string{
+		"/api/v1/admin/listening/export?format=json",
+		"/api/v1/admin/recommendations/export?format=xlsx",
+	} {
+		t.Run(target, func(t *testing.T) {
+			env := newTestEnv(t)
+			env.tokens.principal.Role = domain.RoleAdmin
+			called := false
+			env.admin.listeningExportFn = func(
+				context.Context,
+				int,
+				func(domain.AdminListeningExportRow) error,
+			) error {
+				called = true
+				return nil
+			}
+			env.admin.recommendationExportFn = func(
+				context.Context,
+				int,
+				func(domain.AdminRecommendationExportRow) error,
+			) error {
+				called = true
+				return nil
+			}
+
+			rec := env.requestWithBearer(http.MethodGet, target, "", "Bearer valid-token")
+
+			assertAPIError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+			if called {
+				t.Fatal("export service called for unsupported format")
+			}
+		})
+	}
+}
+
+func TestAdminExportReturnsJSONErrorWhenStreamFailsBeforeRows(t *testing.T) {
+	env := newTestEnv(t)
+	env.tokens.principal.Role = domain.RoleAdmin
+	env.admin.listeningExportFn = func(
+		context.Context,
+		int,
+		func(domain.AdminListeningExportRow) error,
+	) error {
+		return errors.New("database export failure")
+	}
+
+	rec := env.requestWithBearer(
+		http.MethodGet,
+		"/api/v1/admin/listening/export?days=7",
+		"",
+		"Bearer valid-token",
+	)
+
+	assertAPIError(t, rec, http.StatusInternalServerError, "INTERNAL_ERROR")
+	if strings.Contains(rec.Body.String(), "database export failure") {
+		t.Fatalf("internal error leaked: %s", rec.Body.String())
+	}
 }

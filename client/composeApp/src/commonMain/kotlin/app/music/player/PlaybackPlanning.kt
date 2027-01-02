@@ -5,6 +5,7 @@ import app.music.domain.QueueItem
 import app.music.domain.RelatedTrack
 import app.music.domain.Track
 import kotlin.math.abs
+import kotlin.random.Random
 
 /**
  * Immutable snapshot of the queue that should be played and the selected index.
@@ -60,6 +61,14 @@ object PlaybackQueuePlanner {
     fun append(current: List<QueueItem>, appended: List<QueueItem>): List<QueueItem> =
         if (appended.isEmpty()) current else current + appended
 
+    /**
+     * Keeps the currently playing item and drops the rest of the local tail.
+     * Used when a dislike or two consecutive skips require a fresh wave while
+     * current playback must not be interrupted.
+     */
+    fun trimToCurrent(items: List<QueueItem>, currentIndex: Int): List<QueueItem> =
+        items.getOrNull(currentIndex)?.let(::listOf) ?: emptyList()
+
     fun nextIndex(currentIndex: Int, queueSize: Int): Int? {
         if (queueSize <= 0 || currentIndex !in 0 until queueSize) return null
         return if (currentIndex < queueSize - 1) currentIndex + 1 else null
@@ -84,6 +93,29 @@ object PlaybackQueuePlanner {
         }
 
         return first.artist == second.artist && first.title == second.title
+    }
+}
+
+/**
+ * Shuffles a queue without modifying the source collection. A no-op shuffle
+ * for a multi-item list is rotated so pressing "Shuffle" visibly changes the
+ * order for small queues as well.
+ */
+object PlaybackQueueShuffler {
+    fun <T> shuffled(items: List<T>, random: Random = Random.Default): List<T> {
+        if (items.size <= 1) return items.toList()
+        val shuffled = items.toMutableList()
+        for (index in shuffled.lastIndex downTo 1) {
+            val swapIndex = random.nextInt(index + 1)
+            val current = shuffled[index]
+            shuffled[index] = shuffled[swapIndex]
+            shuffled[swapIndex] = current
+        }
+        if (shuffled == items) {
+            val first = shuffled.removeAt(0)
+            shuffled.add(first)
+        }
+        return shuffled
     }
 }
 

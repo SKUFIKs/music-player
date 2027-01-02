@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -30,6 +31,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -46,7 +48,9 @@ import androidx.compose.ui.unit.dp
 import app.music.domain.Playlist
 import app.music.domain.PlaylistTrack
 import app.music.ui.AppUiState
+import app.music.ui.AppStrings
 import app.music.ui.AppViewModel
+import app.music.ui.LocalAppStrings
 import app.music.ui.PlatformBackHandler
 import app.music.ui.components.EmptyPane
 import app.music.ui.components.ErrorPane
@@ -87,6 +91,7 @@ private fun PlaylistListContent(
     uiState: AppUiState,
     viewModel: AppViewModel,
 ) {
+    val strings = LocalAppStrings.current
     val state = uiState.playlists
     Column(
         modifier = Modifier
@@ -100,7 +105,7 @@ private fun PlaylistListContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "Личные и совместные плейлисты",
+                text = strings.playlists.subtitle,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
@@ -111,7 +116,7 @@ private fun PlaylistListContent(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Обновить плейлисты",
+                    contentDescription = strings.playlists.refresh,
                 )
             }
             Button(
@@ -124,13 +129,13 @@ private fun PlaylistListContent(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text("Создать")
+                Text(strings.playlists.create)
             }
         }
         Spacer(Modifier.height(8.dp))
 
         when {
-            state.items.isEmpty() && state.isLoading -> LoadingPane("Загружаем плейлисты…")
+            state.items.isEmpty() && state.isLoading -> LoadingPane(strings.playlists.loading)
             state.items.isEmpty() && state.error != null -> ErrorPane(
                 message = state.error,
                 onRetry = viewModel::refreshPlaylists,
@@ -140,8 +145,8 @@ private fun PlaylistListContent(
 
             state.items.isEmpty() -> EmptyPane(
                 icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                title = "Плейлистов пока нет",
-                subtitle = "Создайте личный или совместный плейлист и добавляйте треки из поиска",
+                title = strings.playlists.emptyTitle,
+                subtitle = strings.playlists.emptySubtitle,
                 modifier = Modifier.padding(top = 48.dp),
             )
 
@@ -167,6 +172,7 @@ private fun PlaylistListContent(
                     PlaylistCard(
                         playlist = playlist,
                         isOwn = uiState.currentUser?.id == playlist.ownerId,
+                        strings = strings,
                         onClick = { viewModel.openPlaylist(playlist.id) },
                     )
                 }
@@ -179,13 +185,17 @@ private fun PlaylistListContent(
 private fun PlaylistCard(
     playlist: Playlist,
     isOwn: Boolean,
+    strings: AppStrings,
     onClick: () -> Unit,
 ) {
     OutlinedCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClickLabel = "Открыть плейлист ${playlist.title}", onClick = onClick),
+            .clickable(
+                onClickLabel = strings.playlists.openLabel(playlist.title),
+                onClick = onClick,
+            ),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
@@ -196,7 +206,7 @@ private fun PlaylistCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    text = playlist.title.ifBlank { "Без названия" },
+                    text = playlist.title.ifBlank { strings.common.unnamedTrack },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
@@ -210,7 +220,7 @@ private fun PlaylistCard(
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     ) {
                         Text(
-                            text = "Совместный",
+                            text = strings.playlists.collaborative,
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         )
@@ -223,16 +233,16 @@ private fun PlaylistCard(
             ) {
                 Text(
                     text = when {
-                        isOwn && playlist.ownerUsername.isBlank() -> "Ваш плейлист"
-                        isOwn -> "Ваш плейлист · ${playlist.ownerUsername}"
+                        isOwn && playlist.ownerUsername.isBlank() -> strings.playlists.yourPlaylist
+                        isOwn -> strings.playlists.yourPlaylistWithOwner(playlist.ownerUsername)
                         playlist.ownerUsername.isNotBlank() -> playlist.ownerUsername
-                        else -> "Плейлист"
+                        else -> strings.playlists.playlistLabel
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    text = tracksCountLabel(playlist.trackCount),
+                    text = strings.playlists.tracksCount(playlist.trackCount),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -246,6 +256,7 @@ private fun PlaylistDetailContent(
     uiState: AppUiState,
     viewModel: AppViewModel,
 ) {
+    val strings = LocalAppStrings.current
     val state = uiState.playlists
     val playlist = state.selectedPlaylist
 
@@ -267,12 +278,13 @@ private fun PlaylistDetailContent(
             IconButton(onClick = viewModel::closePlaylist) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Назад к плейлистам",
+                    contentDescription = strings.playlists.backToPlaylists,
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = playlist?.title?.ifBlank { "Без названия" } ?: "Плейлист",
+                    text = playlist?.title?.ifBlank { strings.common.unnamedTrack }
+                        ?: strings.playlists.playlistLabel,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     maxLines = 2,
@@ -280,15 +292,17 @@ private fun PlaylistDetailContent(
                 )
                 if (playlist != null) {
                     val owner = when {
-                        uiState.currentUser?.id == playlist.ownerId -> "Ваш плейлист"
+                        uiState.currentUser?.id == playlist.ownerId -> strings.playlists.yourPlaylist
                         playlist.ownerUsername.isNotBlank() -> playlist.ownerUsername
-                        else -> "Плейлист"
+                        else -> strings.playlists.playlistLabel
                     }
                     Text(
                         text = buildString {
                             append(owner)
-                            if (playlist.isCollaborative) append(" · Совместный")
-                            append(" · ${tracksCountLabel(playlist.trackCount)}")
+                            if (playlist.isCollaborative) {
+                                append(" · ${strings.playlists.collaborative}")
+                            }
+                            append(" · ${strings.playlists.tracksCount(playlist.trackCount)}")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -299,7 +313,7 @@ private fun PlaylistDetailContent(
         Spacer(Modifier.height(8.dp))
 
         when {
-            state.isDetailLoading && playlist == null -> LoadingPane("Загружаем плейлист…")
+            state.isDetailLoading && playlist == null -> LoadingPane(strings.playlists.loadingDetail)
             state.detailError != null && playlist == null -> ErrorPane(
                 message = state.detailError,
                 onRetry = viewModel::retryPlaylist,
@@ -308,7 +322,7 @@ private fun PlaylistDetailContent(
             )
 
             playlist == null -> ErrorPane(
-                message = "Плейлист не найден",
+                message = strings.playlists.notFound,
                 onRetry = viewModel::retryPlaylist,
                 modifier = Modifier.padding(top = 32.dp),
             )
@@ -323,21 +337,42 @@ private fun PlaylistDetailContent(
                         modifier = Modifier.padding(bottom = 8.dp),
                     )
                 }
-                Button(
-                    onClick = viewModel::playSelectedPlaylist,
-                    enabled = playlist.tracks.isNotEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = RoundedCornerShape(16.dp),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(22.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Играть всё")
+                    Button(
+                        onClick = viewModel::playSelectedPlaylist,
+                        enabled = playlist.tracks.isNotEmpty(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.playlists.playAll)
+                    }
+                    OutlinedButton(
+                        onClick = viewModel::playSelectedPlaylistShuffled,
+                        enabled = playlist.tracks.isNotEmpty(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shuffle,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(strings.playlists.shuffle)
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 val orderedTracks = playlist.tracks.sortedBy { it.position }
@@ -350,8 +385,8 @@ private fun PlaylistDetailContent(
                     ) {
                         EmptyPane(
                             icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                            title = "В плейлисте пока пусто",
-                            subtitle = "Добавьте треки из поиска с помощью кнопки «Добавить в плейлист»",
+                            title = strings.playlists.emptyDetailTitle,
+                            subtitle = strings.playlists.emptyDetailSubtitle,
                             modifier = Modifier.padding(top = 32.dp),
                         )
                     }
@@ -369,6 +404,7 @@ private fun PlaylistDetailContent(
                         ) { _, item ->
                             PlaylistTrackRow(
                                 item = item,
+                                strings = strings,
                                 download = uiState.downloads.downloadFor(item.track),
                                 onDownloadClick = {
                                     viewModel.toggleTrackDownload(item.track)
@@ -385,6 +421,7 @@ private fun PlaylistDetailContent(
 @Composable
 private fun PlaylistTrackRow(
     item: PlaylistTrack,
+    strings: AppStrings,
     download: app.music.domain.TrackDownload?,
     onDownloadClick: () -> Unit,
 ) {
@@ -410,14 +447,14 @@ private fun PlaylistTrackRow(
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = track.title.ifBlank { "Без названия" },
+                text = track.title.ifBlank { strings.common.unnamedTrack },
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = track.artist.ifBlank { "Неизвестный исполнитель" },
+                text = track.artist.ifBlank { strings.common.unknownArtist },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -442,10 +479,11 @@ private fun CreatePlaylistDialog(
     uiState: AppUiState,
     viewModel: AppViewModel,
 ) {
+    val strings = LocalAppStrings.current
     val state = uiState.playlists
     AlertDialog(
         onDismissRequest = viewModel::closeCreatePlaylist,
-        title = { Text("Новый плейлист") },
+        title = { Text(strings.playlists.dialogTitle) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
@@ -454,7 +492,7 @@ private fun CreatePlaylistDialog(
                     modifier = Modifier.fillMaxWidth(),
                     enabled = !state.isCreating,
                     singleLine = true,
-                    label = { Text("Название") },
+                    label = { Text(strings.playlists.nameLabel) },
                     isError = state.createError != null,
                 )
                 Row(
@@ -464,11 +502,11 @@ private fun CreatePlaylistDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Совместный плейлист",
+                            text = strings.playlists.collaborativeTitle,
                             style = MaterialTheme.typography.bodyLarge,
                         )
                         Text(
-                            text = "Другие слушатели смогут добавлять в него треки",
+                            text = strings.playlists.collaborativeHint,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -500,7 +538,7 @@ private fun CreatePlaylistDialog(
                         color = LocalContentColor.current,
                     )
                 } else {
-                    Text("Создать")
+                    Text(strings.common.create)
                 }
             }
         },
@@ -509,21 +547,8 @@ private fun CreatePlaylistDialog(
                 onClick = viewModel::closeCreatePlaylist,
                 enabled = !state.isCreating,
             ) {
-                Text("Отмена")
+                Text(strings.common.cancel)
             }
         },
     )
-}
-
-private fun tracksCountLabel(count: Int): String {
-    val safe = count.coerceAtLeast(0)
-    val mod100 = safe % 100
-    val mod10 = safe % 10
-    val word = when {
-        mod100 in 11..14 -> "треков"
-        mod10 == 1 -> "трек"
-        mod10 in 2..4 -> "трека"
-        else -> "треков"
-    }
-    return "$safe $word"
 }

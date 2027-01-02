@@ -87,6 +87,7 @@ fun RecommendationWaveResponseDto.toDomain(): RecommendationWave = Recommendatio
     batchId = batchId,
     coldStart = coldStart,
     items = items.map(RecommendationItemDto::toDomain),
+    sessionId = sessionId?.takeIf { it.isNotBlank() },
 )
 
 fun RecommendationItemDto.toDomain(): RecommendationItem = RecommendationItem(

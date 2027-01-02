@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 class BackendAudioSourceProviderTest {
 
@@ -128,6 +129,38 @@ class BackendAudioSourceProviderTest {
         assertEquals("best-video-id", stream.resolvedTrack?.primarySource?.externalId)
     }
 
+    @Test
+    fun resolveRejectsMatchedYouTubeTrackFromLocalBlacklist() = runTest {
+        val repository = FakeMusicRepository(
+            searchResults = listOf(
+                Track(
+                    artist = "Tame Impala",
+                    title = "Dracula (Official Audio)",
+                    durationSec = 209,
+                    sources = listOf(TrackSource(PROVIDER_YT_MUSIC, "blocked-video-id")),
+                ),
+            ),
+        ).apply {
+            blockedCheck = { candidate ->
+                candidate.title.contains("Official Audio")
+            }
+        }
+        val provider = provider(repository, "https://music.example")
+        val track = Track(
+            id = null,
+            artist = "Tame Impala",
+            title = "Dracula",
+            durationSec = 200,
+        )
+
+        assertFailsWith<AudioSourceException> {
+            provider.resolveAudioSource(track)
+        }
+        assertEquals(listOf("Tame Impala Dracula"), repository.searchQueries)
+        assertEquals(2, repository.blockedChecks.size)
+        assertTrue(repository.blockedChecks.last().title.contains("Official Audio"))
+    }
+
     private fun provider(
         repository: MusicRepository,
         serverUrl: String,
@@ -152,6 +185,8 @@ class BackendAudioSourceProviderTest {
         private val searchResults: List<Track> = emptyList(),
     ) : MusicRepository {
         val searchQueries = mutableListOf<String>()
+        val blockedChecks = mutableListOf<Track>()
+        var blockedCheck: (Track) -> Boolean = { false }
 
         override suspend fun searchTracks(query: String): List<Track> {
             searchQueries += query
@@ -164,5 +199,9 @@ class BackendAudioSourceProviderTest {
         override suspend fun setReaction(trackId: String, reaction: Int) = Unit
         override suspend fun enqueueEvent(event: ListeningEvent) = Unit
         override suspend fun flushPendingEvents(): Int = 0
+        override suspend fun isTrackBlocked(track: Track): Boolean {
+            blockedChecks += track
+            return blockedCheck(track)
+        }
     }
 }

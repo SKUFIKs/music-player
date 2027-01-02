@@ -14,9 +14,11 @@ import kotlinx.datetime.Clock
  * RFC3339 timestamp supplied by [timestamp].
  *
  * Rules:
- * - [EventTypes.PLAY_COMPLETE] at most once per playback when listened >= 80%.
- * - [EventTypes.SKIP] on a manual switch/stop after 1..15 seconds, unless the
+ * - [EventTypes.PLAY_COMPLETE] at most once per playback when listened >= 75%.
+ * - [EventTypes.SKIP] on a manual switch/stop after 1..20 seconds, unless the
  *   playback already reached completion.
+ * - [EventTypes.SOFT_SKIP] on a manual switch/stop after 20 seconds while at
+ *   most 50% of a known duration was heard (or when duration is unknown).
  * - [EventTypes.REPEAT] when the same track starts again after ending/100%.
  * - No event is emitted while the canonical track id is missing.
  * - Events caused by a queue item from the recommendation wave carry its
@@ -28,6 +30,7 @@ class TrackEventTracker(
     private val completionThresholdPercent: Int = DEFAULT_COMPLETION_PERCENT,
     private val skipMinMs: Long = DEFAULT_SKIP_MIN_MS,
     private val skipMaxMs: Long = DEFAULT_SKIP_MAX_MS,
+    private val softSkipMaxPercent: Int = DEFAULT_SOFT_SKIP_MAX_PERCENT,
 ) {
     init {
         require(completionThresholdPercent in 1..100) {
@@ -35,6 +38,9 @@ class TrackEventTracker(
         }
         require(skipMinMs >= 0) { "skipMinMs must be non-negative" }
         require(skipMaxMs >= skipMinMs) { "skipMaxMs must be >= skipMinMs" }
+        require(softSkipMaxPercent in 0..100) {
+            "softSkipMaxPercent must be in 0..100"
+        }
     }
 
     private var session: Session? = null
@@ -96,7 +102,7 @@ class TrackEventTracker(
     /**
      * Marks the active playback as naturally ended. Reaching the end always
      * counts as 100% and therefore emits play_complete once if it was not emitted
-     * at the 80% threshold earlier.
+     * at the 75% threshold earlier.
      */
     fun onEnded(durationMs: Long? = null) {
         val current = session ?: return
@@ -111,8 +117,8 @@ class TrackEventTracker(
     }
 
     /**
-     * The user explicitly switched to another track. Emits skip at most once for
-     * the current playback when the listened range is 1..15 seconds inclusive.
+     * The user explicitly switched to another track. Emits skip or soft_skip at
+     * most once for the current playback.
      */
     fun onManualSwitch() {
         emitSkipIfNeeded()
@@ -160,12 +166,18 @@ class TrackEventTracker(
             return
         }
         val listenedMs = current.maxPositionMs
-        if (listenedMs !in skipMinMs..skipMaxMs) return
+        val eventType = when {
+            listenedMs in skipMinMs..skipMaxMs -> EventTypes.SKIP
+            listenedMs > skipMaxMs &&
+                (current.durationMs <= 0 || current.listenPercent <= softSkipMaxPercent) ->
+                EventTypes.SOFT_SKIP
+            else -> return
+        }
 
         val trackId = current.canonicalTrackId ?: return
         emitEvent(
             trackId = trackId,
-            eventType = EventTypes.SKIP,
+            eventType = eventType,
             listenPercent = current.listenPercent,
             recommendationId = current.recommendationId,
         )
@@ -245,9 +257,10 @@ class TrackEventTracker(
     }
 
     companion object {
-        const val DEFAULT_COMPLETION_PERCENT = 80
+        const val DEFAULT_COMPLETION_PERCENT = 75
         const val DEFAULT_SKIP_MIN_MS = 1_000L
-        const val DEFAULT_SKIP_MAX_MS = 15_000L
+        const val DEFAULT_SKIP_MAX_MS = 20_000L
+        const val DEFAULT_SOFT_SKIP_MAX_PERCENT = 50
 
         private const val MILLIS_PER_SECOND = 1_000L
 

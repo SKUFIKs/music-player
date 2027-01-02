@@ -17,22 +17,22 @@ private val SERVER_URL_REGEX = Regex(
 
 fun normalizeServerUrl(raw: String): String = raw.trim().trimEnd('/')
 
-fun validateServerUrl(raw: String): String? {
+fun validateServerUrl(raw: String, strings: AppStrings = RussianStrings): String? {
     val value = raw.trim()
-    if (value.isEmpty()) return "Укажите URL сервера"
-    if (value.any { it.isWhitespace() }) return "URL сервера не должен содержать пробелы"
+    if (value.isEmpty()) return strings.validation.serverUrlEmpty
+    if (value.any { it.isWhitespace() }) return strings.validation.serverUrlSpaces
     if (!value.startsWith("http://", ignoreCase = true) &&
         !value.startsWith("https://", ignoreCase = true)
     ) {
-        return "URL сервера должен начинаться с http:// или https://"
+        return strings.validation.serverUrlScheme
     }
     val match = SERVER_URL_REGEX.matchEntire(value)
-        ?: return "Проверьте формат URL сервера, например http://10.0.2.2:18080"
+        ?: return strings.validation.serverUrlFormat
     val portText = match.groupValues[2]
     if (portText.isNotEmpty()) {
         val port = portText.toIntOrNull()
         if (port == null || port !in 1..65535) {
-            return "Порт в URL сервера должен быть от 1 до 65535"
+            return strings.validation.serverUrlPort
         }
     }
     return null
@@ -43,10 +43,11 @@ fun validateAuthInput(
     username: String,
     password: String,
     inviteCode: String,
+    strings: AppStrings = RussianStrings,
 ): String? {
-    if (username.isBlank()) return "Введите имя пользователя"
-    if (password.isBlank()) return "Введите пароль"
-    if (mode == AuthMode.REGISTER && inviteCode.isBlank()) return "Введите код приглашения"
+    if (username.isBlank()) return strings.validation.usernameRequired
+    if (password.isBlank()) return strings.validation.passwordRequired
+    if (mode == AuthMode.REGISTER && inviteCode.isBlank()) return strings.validation.inviteRequired
     return null
 }
 
@@ -59,8 +60,11 @@ fun defaultPortFor(type: ProxyType): String = when (type) {
 fun parseProxyPort(raw: String): Int? =
     raw.trim().toIntOrNull()?.takeIf { it in 1..65535 }
 
-fun validateSettingsDraft(draft: SettingsDraft): String? {
-    validateServerUrl(draft.serverUrl)?.let { return it }
+fun validateSettingsDraft(
+    draft: SettingsDraft,
+    strings: AppStrings = RussianStrings,
+): String? {
+    validateServerUrl(draft.serverUrl, strings)?.let { return it }
     if (draft.proxyType == ProxyType.NONE) return null
     val port = parseProxyPort(draft.proxyPort) ?: -1
     return ProxyConfig(
@@ -137,14 +141,14 @@ fun isAuthenticationExpired(error: Throwable): Boolean =
 
 fun errorMessageFor(
     error: Throwable,
-    fallback: String = "Не удалось выполнить запрос. Проверьте подключение и настройки сервера.",
+    fallback: String = RussianStrings.validation.requestFailed,
 ): String = error.message?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
 
-fun validatePlaylistTitle(raw: String): String? {
+fun validatePlaylistTitle(raw: String, strings: AppStrings = RussianStrings): String? {
     val title = raw.trim()
-    if (title.isEmpty()) return "Введите название плейлиста"
+    if (title.isEmpty()) return strings.validation.playlistTitleRequired
     if (title.length > PLAYLIST_TITLE_MAX_LENGTH) {
-        return "Название плейлиста не должно превышать $PLAYLIST_TITLE_MAX_LENGTH символов"
+        return strings.validation.playlistTitleTooLong(PLAYLIST_TITLE_MAX_LENGTH)
     }
     return null
 }

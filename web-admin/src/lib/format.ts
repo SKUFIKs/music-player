@@ -98,8 +98,46 @@ export function eventTypeLabel(eventType: string): string {
       return 'Лайк'
     case 'dislike':
       return 'Дизлайк'
+    case 'add_to_playlist':
+      return 'Добавление в плейлист'
     default:
       return eventType || 'Событие'
+  }
+}
+
+export function recommendationBucketLabel(bucket: string): string {
+  switch (bucket) {
+    case 'graph_discovery':
+      return 'Похожие треки'
+    case 'familiar':
+      return 'Знакомые мотивы'
+    case 'social':
+      return 'Выбор слушателей'
+    case 'exploration':
+      return 'Новые открытия'
+    case 'cold_start':
+      return 'Старт подбора'
+    default:
+      return bucket || 'Рекомендации'
+  }
+}
+
+export function recommendationProviderLabel(provider: string): string {
+  switch (provider) {
+    case 'yt_related':
+      return 'YouTube Related'
+    case 'deezer':
+      return 'Deezer'
+    case 'cooccurrence':
+      return 'Co-occurrence'
+    case 'social':
+      return 'Social'
+    case 'chart':
+      return 'Chart'
+    case 'none':
+      return 'Без провайдера'
+    default:
+      return provider || 'Неизвестный провайдер'
   }
 }
 

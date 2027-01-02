@@ -114,4 +114,23 @@ class SqlDelightEventQueueTest {
         assertEquals(null, records[1].recommendationId)
         assertEquals(null, records[2].recommendationId)
     }
+
+    @Test
+    fun softSkipEventTypeRoundTripsThroughQueue() {
+        queue.enqueue(
+            ListeningEvent(
+                trackId = "track-soft",
+                eventType = "soft_skip",
+                listenPercent = 42,
+                occurredAt = "2026-12-26T10:00:00Z",
+                recommendationId = "rec-soft",
+            ),
+            createdAt = 100L,
+        )
+
+        val record = queue.selectBatch(10).single()
+        assertEquals("soft_skip", record.eventType)
+        assertEquals(42, record.listenPercent)
+        assertEquals("rec-soft", record.recommendationId)
+    }
 }

@@ -11,6 +11,7 @@ val playerAndroidModule = module {
             audioSourceProvider = get(),
             musicRepository = get(),
             trackDownloadManager = get(),
+            settingsRepository = get(),
         )
     }
 }

@@ -10,6 +10,8 @@ import {
   inviteStatusLabel,
   periodLabel,
   plural,
+  recommendationBucketLabel,
+  recommendationProviderLabel,
 } from './format'
 
 describe('format helpers', () => {
@@ -64,5 +66,24 @@ describe('format helpers', () => {
     expect(eventTypeLabel('dislike')).toBe('Дизлайк')
     expect(eventTypeLabel('custom')).toBe('custom')
     expect(eventTypeLabel('')).toBe('Событие')
+  })
+
+  it('maps recommendation buckets and providers', () => {
+    expect(recommendationBucketLabel('graph_discovery')).toBe('Похожие треки')
+    expect(recommendationBucketLabel('familiar')).toBe('Знакомые мотивы')
+    expect(recommendationBucketLabel('social')).toBe('Выбор слушателей')
+    expect(recommendationBucketLabel('exploration')).toBe('Новые открытия')
+    expect(recommendationBucketLabel('cold_start')).toBe('Старт подбора')
+    expect(recommendationBucketLabel('custom')).toBe('custom')
+    expect(recommendationBucketLabel('')).toBe('Рекомендации')
+
+    expect(recommendationProviderLabel('yt_related')).toBe('YouTube Related')
+    expect(recommendationProviderLabel('deezer')).toBe('Deezer')
+    expect(recommendationProviderLabel('cooccurrence')).toBe('Co-occurrence')
+    expect(recommendationProviderLabel('social')).toBe('Social')
+    expect(recommendationProviderLabel('chart')).toBe('Chart')
+    expect(recommendationProviderLabel('none')).toBe('Без провайдера')
+    expect(recommendationProviderLabel('custom')).toBe('custom')
+    expect(recommendationProviderLabel('')).toBe('Неизвестный провайдер')
   })
 })

@@ -255,22 +255,25 @@ func (f *fakeAuth) calls() (register, login, refresh, invite int) {
 type fakeStore struct {
 	mu sync.Mutex
 
-	resolveFn    func(context.Context, domain.TrackResolveInput) (uuid.UUID, bool, error)
-	reactionFn   func(context.Context, uuid.UUID, uuid.UUID, domain.Reaction) error
-	eventsFn     func(context.Context, uuid.UUID, []domain.ListeningEventInput) error
-	listLikedFn  func(context.Context, uuid.UUID, int, int) ([]domain.LikedTrack, int, error)
-	getTrackFn   func(context.Context, uuid.UUID) (domain.Track, error)
-	findSourceFn func(context.Context, uuid.UUID, domain.Provider) (domain.TrackSource, error)
-	addSourceFn  func(context.Context, uuid.UUID, domain.Provider, string) error
+	resolveFn          func(context.Context, domain.TrackResolveInput) (uuid.UUID, bool, error)
+	reactionFn         func(context.Context, uuid.UUID, uuid.UUID, domain.Reaction) error
+	artistDislikeFn    func(context.Context, uuid.UUID, string) error
+	eventsFn           func(context.Context, uuid.UUID, []domain.ListeningEventInput) error
+	listLikedFn        func(context.Context, uuid.UUID, int, int) ([]domain.LikedTrack, int, error)
+	getTrackFn         func(context.Context, uuid.UUID) (domain.Track, error)
+	findSourceFn       func(context.Context, uuid.UUID, domain.Provider) (domain.TrackSource, error)
+	addSourceFn        func(context.Context, uuid.UUID, domain.Provider, string) error
+	resolveTrackLookup func(string) (uuid.UUID, bool, error)
 
-	resolveCalls    int
-	reactionCalls   int
-	eventsCalls     int
-	listLikedCalls  int
-	getTrackCalls   int
-	findSourceCalls int
-	addSourceCalls  int
-	lastAddedSource struct {
+	resolveCalls       int
+	reactionCalls      int
+	artistDislikeCalls int
+	eventsCalls        int
+	listLikedCalls     int
+	getTrackCalls      int
+	findSourceCalls    int
+	addSourceCalls     int
+	lastAddedSource    struct {
 		trackID    uuid.UUID
 		provider   domain.Provider
 		externalID string
@@ -280,6 +283,8 @@ type fakeStore struct {
 	lastReactionUser uuid.UUID
 	lastReactionID   uuid.UUID
 	lastReaction     domain.Reaction
+	lastArtistUser   uuid.UUID
+	lastArtistID     string
 	lastEventsUser   uuid.UUID
 	lastEvents       []domain.ListeningEventInput
 	lastLikedUser    uuid.UUID
@@ -335,6 +340,23 @@ func (f *fakeStore) IngestEvents(
 		return nil
 	}
 	return fn(ctx, userID, events)
+}
+
+func (f *fakeStore) BanArtist(
+	ctx context.Context,
+	userID uuid.UUID,
+	artistID string,
+) error {
+	f.mu.Lock()
+	f.artistDislikeCalls++
+	f.lastArtistUser = userID
+	f.lastArtistID = artistID
+	fn := f.artistDislikeFn
+	f.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(ctx, userID, artistID)
 }
 
 func (f *fakeStore) ListLikedTracks(
@@ -398,6 +420,16 @@ func (f *fakeStore) AddTrackSource(
 		return nil
 	}
 	return fn(ctx, trackID, provider, externalID)
+}
+
+func (f *fakeStore) LookupTrackIDByExternalID(
+	_ context.Context,
+	externalID string,
+) (uuid.UUID, bool, error) {
+	if f.resolveTrackLookup == nil {
+		return uuid.Nil, false, nil
+	}
+	return f.resolveTrackLookup(externalID)
 }
 
 func (f *fakeStore) calls() (resolve, reaction, events int) {

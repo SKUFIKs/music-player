@@ -57,6 +57,7 @@ func run(ctx context.Context) error {
 	}
 
 	store := postgres.New(pool)
+	store.SetImpressionCooldown(time.Duration(cfg.RecoImpressionCooldownHours) * time.Hour)
 	authService, err := auth.NewService(store, cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL)
 	if err != nil {
 		return fmt.Errorf("initialize auth service: %w", err)
@@ -75,10 +76,23 @@ func run(ctx context.Context) error {
 		CacheTTL:         time.Duration(cfg.RecoCacheTTLDays) * 24 * time.Hour,
 		DeezerEnabled:    cfg.RecoDeezerEnabled,
 		ExternalAPIProxy: cfg.ExternalAPIProxy,
+		Stage4: recommendation.Stage4Config{
+			ProfileConfig: recommendation.Stage4ProfileConfig{
+				DecayLambda: cfg.RecoDecayLambda,
+			},
+			PoolSize:         cfg.RecoWavePoolSize,
+			GraphTTL:         7 * 24 * time.Hour,
+			GenreWeight:      cfg.RecoGenreWeight,
+			ArtistWeight:     cfg.RecoArtistWeight,
+			SimilarityWeight: cfg.RecoSimilarityWeight,
+			JitterFraction:   cfg.RecoJitterFraction,
+			SessionTTL:       cfg.RecoSessionTTL,
+		},
 	})
 	if err != nil {
 		return fmt.Errorf("initialize recommendation service: %w", err)
 	}
+	go recoService.RunProfileWorker(ctx, cfg.RecoProfileRefreshInterval)
 
 	lrclibClient, err := lyrics.NewClient(lyrics.ClientOptions{
 		BaseURL:  lyrics.DefaultBaseURL,

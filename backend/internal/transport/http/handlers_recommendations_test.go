@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -22,20 +23,30 @@ import (
 type fakeRecommendationService struct {
 	mu sync.Mutex
 
-	waveFn    func(context.Context, uuid.UUID, int) (domain.RecommendationWave, error)
-	relatedFn func(context.Context, uuid.UUID, domain.RecoProvider, []domain.RelatedTrackInput) (int, error)
-	statsFn   func(context.Context, int) (domain.RecoStats, error)
+	waveFn           func(context.Context, uuid.UUID, int) (domain.RecommendationWave, error)
+	relatedFn        func(context.Context, uuid.UUID, domain.RecoProvider, []domain.RelatedTrackInput) (int, error)
+	statsFn          func(context.Context, int) (domain.RecoStats, error)
+	settingsFn       func(context.Context) (domain.RecommendationSettings, error)
+	updateSettingsFn func(
+		context.Context,
+		domain.RecommendationSettings,
+		uuid.UUID,
+	) (domain.RecommendationSettings, error)
 
-	waveCalls    int
-	relatedCalls int
-	statsCalls   int
+	waveCalls           int
+	relatedCalls        int
+	statsCalls          int
+	settingsCalls       int
+	updateSettingsCalls int
 
-	lastUser     uuid.UUID
-	lastLimit    int
-	lastSourceID uuid.UUID
-	lastProvider domain.RecoProvider
-	lastItems    []domain.RelatedTrackInput
-	lastDays     int
+	lastUser      uuid.UUID
+	lastLimit     int
+	lastSourceID  uuid.UUID
+	lastProvider  domain.RecoProvider
+	lastItems     []domain.RelatedTrackInput
+	lastDays      int
+	lastSettings  domain.RecommendationSettings
+	lastUpdatedBy uuid.UUID
 }
 
 func (f *fakeRecommendationService) GenerateWave(
@@ -84,6 +95,36 @@ func (f *fakeRecommendationService) Stats(ctx context.Context, days int) (domain
 		return domain.RecoStats{}, nil
 	}
 	return fn(ctx, days)
+}
+
+func (f *fakeRecommendationService) Settings(
+	ctx context.Context,
+) (domain.RecommendationSettings, error) {
+	f.mu.Lock()
+	f.settingsCalls++
+	fn := f.settingsFn
+	f.mu.Unlock()
+	if fn == nil {
+		return domain.DefaultRecommendationSettings(), nil
+	}
+	return fn(ctx)
+}
+
+func (f *fakeRecommendationService) UpdateSettings(
+	ctx context.Context,
+	settings domain.RecommendationSettings,
+	updatedBy uuid.UUID,
+) (domain.RecommendationSettings, error) {
+	f.mu.Lock()
+	f.updateSettingsCalls++
+	f.lastSettings = settings
+	f.lastUpdatedBy = updatedBy
+	fn := f.updateSettingsFn
+	f.mu.Unlock()
+	if fn == nil {
+		return settings, nil
+	}
+	return fn(ctx, settings, updatedBy)
 }
 
 func (f *fakeRecommendationService) calls() (wave, related, stats int) {
@@ -339,13 +380,19 @@ func TestRecommendationHandlerRelated(t *testing.T) {
 		}
 	})
 
-	t.Run("forbidden for regular user", func(t *testing.T) {
-		service := &fakeRecommendationService{}
+	t.Run("allowed for regular user", func(t *testing.T) {
+		service := &fakeRecommendationService{
+			relatedFn: func(context.Context, uuid.UUID, domain.RecoProvider, []domain.RelatedTrackInput) (int, error) {
+				return 2, nil
+			},
+		}
 		handler := NewRecommendationHandler(service, nil)
 		rec := serveRecommendation(t, handler, http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/related", validBody, userID, domain.RoleUser, true)
-		assertAPIError(t, rec, http.StatusForbidden, "FORBIDDEN")
-		if _, related, _ := service.calls(); related != 0 {
-			t.Fatalf("service.IngestRelated calls = %d, want 0", related)
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202; body = %s", rec.Code, rec.Body.String())
+		}
+		if _, related, _ := service.calls(); related != 1 {
+			t.Fatalf("service.IngestRelated calls = %d, want 1", related)
 		}
 	})
 
@@ -445,6 +492,43 @@ func TestRecommendationHandlerRelated(t *testing.T) {
 			if service.lastItems[i] != wantItems[i] {
 				t.Errorf("items[%d] = %+v, want %+v", i, service.lastItems[i], wantItems[i])
 			}
+		}
+	})
+
+	t.Run("per-user rate limit", func(t *testing.T) {
+		service := &fakeRecommendationService{}
+		handler := NewRecommendationHandler(service, nil)
+		for i := 0; i < relatedRateBurst; i++ {
+			rec := serveRecommendation(
+				t, handler, http.MethodPost,
+				"/api/v1/tracks/"+trackID.String()+"/related",
+				validBody, userID, domain.RoleUser, true,
+			)
+			if rec.Code != http.StatusAccepted {
+				t.Fatalf("request %d status = %d, want 202; body = %s", i+1, rec.Code, rec.Body.String())
+			}
+		}
+		limited := serveRecommendation(
+			t, handler, http.MethodPost,
+			"/api/v1/tracks/"+trackID.String()+"/related",
+			validBody, userID, domain.RoleUser, true,
+		)
+		assertAPIError(t, limited, http.StatusTooManyRequests, "RATE_LIMITED")
+		if limited.Header().Get("Retry-After") == "" {
+			t.Fatal("rate-limited response is missing Retry-After")
+		}
+		if _, related, _ := service.calls(); related != relatedRateBurst {
+			t.Fatalf("service.IngestRelated calls = %d, want %d", related, relatedRateBurst)
+		}
+
+		otherUser := uuid.MustParse("11111111-1111-7111-8111-111111111199")
+		other := serveRecommendation(
+			t, handler, http.MethodPost,
+			"/api/v1/tracks/"+trackID.String()+"/related",
+			validBody, otherUser, domain.RoleUser, true,
+		)
+		if other.Code != http.StatusAccepted {
+			t.Fatalf("other user status = %d, want 202; body = %s", other.Code, other.Body.String())
 		}
 	})
 }
@@ -668,14 +752,16 @@ func TestMountRecommendationRoutesWithAuthenticate(t *testing.T) {
 		}
 	})
 
-	t.Run("related user forbidden", func(t *testing.T) {
+	t.Run("related regular user allowed", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/tracks/"+trackID.String()+"/related",
 			strings.NewReader(`{"provider":"yt_related","items":[{"external_id":"e","artist":"a","title":"t","duration_sec":120}]}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer user")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
-		assertAPIError(t, rec, http.StatusForbidden, "FORBIDDEN")
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("status = %d, want 202; body = %s", rec.Code, rec.Body.String())
+		}
 	})
 
 	t.Run("stats admin", func(t *testing.T) {
@@ -690,6 +776,24 @@ func TestMountRecommendationRoutesWithAuthenticate(t *testing.T) {
 
 	t.Run("stats user forbidden", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/recommendations/stats", nil)
+		req.Header.Set("Authorization", "Bearer user")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		assertAPIError(t, rec, http.StatusForbidden, "FORBIDDEN")
+	})
+
+	t.Run("settings admin", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/recommendations/settings", nil)
+		req.Header.Set("Authorization", "Bearer admin")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("settings user forbidden", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/recommendations/settings", nil)
 		req.Header.Set("Authorization", "Bearer user")
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
@@ -719,4 +823,188 @@ func TestNewRecommendationHandlerStandaloneMount(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("mounted NewRecommendationHandler status = %d, want 200; body = %s", rec.Code, rec.Body.String())
 	}
+}
+
+func TestRecommendationSettingsHandlers(t *testing.T) {
+	userID := uuid.MustParse("11111111-1111-7111-8111-111111111118")
+	updatedAt := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	settings := domain.DefaultRecommendationSettings()
+	settings.UpdatedAt = updatedAt
+	settings.UpdatedByUsername = "root"
+	service := &fakeRecommendationService{
+		settingsFn: func(context.Context) (domain.RecommendationSettings, error) {
+			return settings, nil
+		},
+		updateSettingsFn: func(
+			_ context.Context,
+			input domain.RecommendationSettings,
+			_ uuid.UUID,
+		) (domain.RecommendationSettings, error) {
+			input.UpdatedAt = updatedAt
+			input.UpdatedByUsername = "root"
+			return input, nil
+		},
+	}
+	handler := NewRecommendationHandler(service, nil)
+
+	t.Run("get unauthorized", func(t *testing.T) {
+		rec := serveRecommendation(
+			t,
+			handler,
+			http.MethodGet,
+			"/api/v1/admin/recommendations/settings",
+			"",
+			userID,
+			domain.RoleAdmin,
+			false,
+		)
+		assertAPIError(t, rec, http.StatusUnauthorized, "UNAUTHORIZED")
+	})
+
+	t.Run("get non-admin forbidden", func(t *testing.T) {
+		rec := serveRecommendation(
+			t,
+			handler,
+			http.MethodGet,
+			"/api/v1/admin/recommendations/settings",
+			"",
+			userID,
+			domain.RoleUser,
+			true,
+		)
+		assertAPIError(t, rec, http.StatusForbidden, "FORBIDDEN")
+	})
+
+	t.Run("get success", func(t *testing.T) {
+		rec := serveRecommendation(
+			t,
+			handler,
+			http.MethodGet,
+			"/api/v1/admin/recommendations/settings",
+			"",
+			userID,
+			domain.RoleAdmin,
+			true,
+		)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+		}
+		assertJSONContentType(t, rec)
+		body := decodeBody[recommendationSettingsEnvelope](t, rec)
+		got := body.Settings
+		if got.GraphDiscoveryWeight != 4 || got.FamiliarWeight != 3 ||
+			got.SocialWeight != 2 || got.ExplorationWeight != 1 ||
+			got.DecayLambda != 0.03 || got.ProfileHorizonDays != 90 ||
+			got.RecentPlayedHours != 48 || got.FamiliarUnplayedHours != 168 ||
+			got.SkipWindowMinutes != 15 || got.SkipPenaltyMultiplier != 0.2 ||
+			got.ColdStartMinPositive != 3 || got.AntiClumpWindow != 4 ||
+			got.UpdatedAt != "2026-12-25T12:00:00Z" || got.UpdatedByUsername != "root" {
+			t.Errorf("settings = %+v", got)
+		}
+	})
+
+	t.Run("put success", func(t *testing.T) {
+		payload := `{
+			"graph_discovery_weight": 5,
+			"familiar_weight": 4,
+			"social_weight": 2,
+			"exploration_weight": 1,
+			"decay_lambda": 0.04,
+			"profile_horizon_days": 60,
+			"recent_played_hours": 24,
+			"familiar_unplayed_hours": 120,
+			"skip_window_minutes": 10,
+			"skip_penalty_multiplier": 0.35,
+			"cold_start_min_positive": 4,
+			"anti_clump_window": 3
+		}`
+		rec := serveRecommendation(
+			t,
+			handler,
+			http.MethodPut,
+			"/api/v1/admin/recommendations/settings",
+			payload,
+			userID,
+			domain.RoleAdmin,
+			true,
+		)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200; body = %s", rec.Code, rec.Body.String())
+		}
+		body := decodeBody[recommendationSettingsEnvelope](t, rec)
+		if body.Settings.GraphDiscoveryWeight != 5 ||
+			body.Settings.DecayLambda != 0.04 ||
+			body.Settings.SkipPenaltyMultiplier != 0.35 ||
+			body.Settings.AntiClumpWindow != 3 {
+			t.Errorf("updated settings = %+v", body.Settings)
+		}
+		if service.updateSettingsCalls != 1 || service.lastUpdatedBy != userID {
+			t.Errorf(
+				"update calls = %d, updatedBy = %s",
+				service.updateSettingsCalls,
+				service.lastUpdatedBy,
+			)
+		}
+		if service.lastSettings.GraphDiscoveryWeight != 5 ||
+			service.lastSettings.ProfileHorizonDays != 60 ||
+			service.lastSettings.SkipWindowMinutes != 10 {
+			t.Errorf("service input = %+v", service.lastSettings)
+		}
+	})
+
+	t.Run("put missing field validation", func(t *testing.T) {
+		rec := serveRecommendation(
+			t,
+			handler,
+			http.MethodPut,
+			"/api/v1/admin/recommendations/settings",
+			`{"graph_discovery_weight": 4}`,
+			userID,
+			domain.RoleAdmin,
+			true,
+		)
+		assertAPIError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+	})
+
+	t.Run("put invalid range validation", func(t *testing.T) {
+		payload := `{
+			"graph_discovery_weight": 0,
+			"familiar_weight": 0,
+			"social_weight": 0,
+			"exploration_weight": 0,
+			"decay_lambda": 0.04,
+			"profile_horizon_days": 60,
+			"recent_played_hours": 24,
+			"familiar_unplayed_hours": 120,
+			"skip_window_minutes": 10,
+			"skip_penalty_multiplier": 0.35,
+			"cold_start_min_positive": 4,
+			"anti_clump_window": 3
+		}`
+		rec := serveRecommendation(
+			t,
+			handler,
+			http.MethodPut,
+			"/api/v1/admin/recommendations/settings",
+			payload,
+			userID,
+			domain.RoleAdmin,
+			true,
+		)
+		assertAPIError(t, rec, http.StatusBadRequest, "VALIDATION_ERROR")
+	})
+
+	t.Run("put non-admin forbidden", func(t *testing.T) {
+		rec := serveRecommendation(
+			t,
+			handler,
+			http.MethodPut,
+			"/api/v1/admin/recommendations/settings",
+			`{}`,
+			userID,
+			domain.RoleUser,
+			true,
+		)
+		assertAPIError(t, rec, http.StatusForbidden, "FORBIDDEN")
+	})
 }

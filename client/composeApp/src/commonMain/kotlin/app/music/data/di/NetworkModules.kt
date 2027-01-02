@@ -12,6 +12,8 @@ import app.music.data.local.StringCipher
 import app.music.data.local.SqlDelightDownloadedTracksStore
 import app.music.data.local.SqlDelightEventQueue
 import app.music.data.local.SqlDelightLikedTracksCache
+import app.music.data.local.SqlDelightTrackBlacklist
+import app.music.data.local.TrackBlacklist
 import app.music.data.repository.DefaultAuthRepository
 import app.music.data.repository.DefaultAdminRepository
 import app.music.data.repository.DefaultMusicRepository
@@ -52,6 +54,7 @@ val networkCommonModule = module {
     single<EventQueue> { SqlDelightEventQueue(get<MusicDatabase>()) }
     single<LikedTracksCache> { SqlDelightLikedTracksCache(get<MusicDatabase>()) }
     single<DownloadedTracksStore> { SqlDelightDownloadedTracksStore(get<MusicDatabase>()) }
+    single<TrackBlacklist> { SqlDelightTrackBlacklist(get<MusicDatabase>()) }
 
     single {
         EventSyncManager(api = get(), eventQueue = get()).also { it.start() }
@@ -66,6 +69,7 @@ val networkCommonModule = module {
             likedTracksCache = get(),
             eventQueue = get(),
             eventSyncManager = get(),
+            trackBlacklist = get(),
         )
     }
     single<AdminRepository> { DefaultAdminRepository(api = get()) }

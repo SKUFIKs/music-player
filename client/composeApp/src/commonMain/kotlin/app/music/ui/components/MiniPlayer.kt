@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.music.domain.PlaybackStatus
+import app.music.ui.LocalAppStrings
 import app.music.ui.AppUiState
 
 @Composable
@@ -35,6 +36,7 @@ fun MiniPlayer(
     onTogglePlayPause: () -> Unit,
     onNext: () -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     val playback = uiState.playback
     val track = playback.currentTrack ?: return
 
@@ -42,7 +44,7 @@ fun MiniPlayer(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(
-                onClickLabel = "Открыть полноэкранный плеер",
+                onClickLabel = strings.common.openFullPlayer,
                 onClick = onOpen,
             ),
         color = MaterialTheme.colorScheme.surface,
@@ -62,14 +64,14 @@ fun MiniPlayer(
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = track.title.ifBlank { "Без названия" },
+                    text = track.title.ifBlank { strings.common.unnamedTrack },
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = track.artist.ifBlank { "Неизвестный исполнитель" },
+                    text = track.artist.ifBlank { strings.common.unknownArtist },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -85,7 +87,7 @@ fun MiniPlayer(
             } else if (playback.status == PlaybackStatus.ERROR) {
                 Icon(
                     imageVector = Icons.Rounded.ErrorOutline,
-                    contentDescription = "Ошибка воспроизведения",
+                    contentDescription = strings.common.playbackError,
                     modifier = Modifier.size(20.dp),
                     tint = MaterialTheme.colorScheme.error,
                 )
@@ -101,7 +103,11 @@ fun MiniPlayer(
                     } else {
                         Icons.Rounded.PlayArrow
                     },
-                    contentDescription = if (playback.isPlaying) "Пауза" else "Воспроизвести",
+                    contentDescription = if (playback.isPlaying) {
+                        strings.common.pause
+                    } else {
+                        strings.common.play
+                    },
                 )
             }
             IconButton(
@@ -111,7 +117,7 @@ fun MiniPlayer(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = "Следующий трек",
+                    contentDescription = strings.common.nextTrack,
                 )
             }
         }

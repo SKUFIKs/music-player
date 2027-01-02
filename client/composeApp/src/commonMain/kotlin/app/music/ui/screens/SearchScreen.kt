@@ -33,6 +33,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import app.music.ui.AppUiState
 import app.music.ui.AppViewModel
+import app.music.ui.LocalAppStrings
 import app.music.ui.components.EmptyPane
 import app.music.ui.components.ErrorPane
 import app.music.ui.components.LoadingPane
@@ -43,6 +44,7 @@ fun SearchScreen(
     uiState: AppUiState,
     viewModel: AppViewModel,
 ) {
+    val strings = LocalAppStrings.current
     val search = uiState.search
     val currentKey = uiState.playback.currentTrack?.playbackKey
     val focusManager = LocalFocusManager.current
@@ -58,12 +60,12 @@ fun SearchScreen(
     ) {
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Поиск",
+            text = strings.search.title,
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
         )
         Text(
-            text = "YouTube Music • песни",
+            text = strings.search.subtitle,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -79,7 +81,7 @@ fun SearchScreen(
                 modifier = Modifier.weight(1f),
                 enabled = !search.isLoading,
                 singleLine = true,
-                placeholder = { Text("Трек или исполнитель") },
+                placeholder = { Text(strings.search.placeholder) },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Rounded.Search,
@@ -103,27 +105,27 @@ fun SearchScreen(
                         color = LocalContentColor.current,
                     )
                 } else {
-                    Text("Найти")
+                    Text(strings.search.find)
                 }
             }
         }
         Spacer(Modifier.height(8.dp))
         Box(modifier = Modifier.fillMaxSize()) {
             when {
-                search.isLoading -> LoadingPane("Ищем треки…")
+                search.isLoading -> LoadingPane(strings.search.searching)
                 search.error != null -> ErrorPane(
                     message = search.error,
                     onRetry = if (search.query.isBlank()) null else viewModel::submitSearch,
                 )
                 !search.hasSearched -> EmptyPane(
                     icon = Icons.Rounded.Search,
-                    title = "Найдите музыку",
-                    subtitle = "Введите название песни или имя исполнителя и нажмите «Найти»",
+                    title = strings.search.emptyTitle,
+                    subtitle = strings.search.emptySubtitle,
                 )
                 search.results.isEmpty() -> EmptyPane(
                     icon = Icons.Rounded.Search,
-                    title = "Ничего не найдено",
-                    subtitle = "Попробуйте изменить запрос или проверить настройки прокси",
+                    title = strings.search.noResultsTitle,
+                    subtitle = strings.search.noResultsSubtitle,
                 )
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),

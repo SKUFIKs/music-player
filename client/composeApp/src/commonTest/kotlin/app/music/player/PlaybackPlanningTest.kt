@@ -4,6 +4,7 @@ import app.music.domain.PROVIDER_SOUNDCLOUD
 import app.music.domain.PROVIDER_YT_MUSIC
 import app.music.domain.Track
 import app.music.domain.TrackSource
+import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -83,6 +84,19 @@ class PlaybackPlanningTest {
         assertNull(PlaybackQueuePlanner.previousIndex(0))
         assertEquals(0, PlaybackQueuePlanner.previousIndex(1))
         assertEquals(1, PlaybackQueuePlanner.previousIndex(2))
+    }
+
+    @Test
+    fun shuffleKeepsEveryItemAndChangesMultiItemOrder() {
+        val items = (1..8).map { track(id = "t$it", title = "Track $it") }
+
+        val shuffled = PlaybackQueueShuffler.shuffled(items, Random(7))
+
+        assertEquals(items.toSet(), shuffled.toSet())
+        assertEquals(items.size, shuffled.size)
+        assertTrue(shuffled != items)
+        assertEquals(emptyList(), PlaybackQueueShuffler.shuffled(emptyList<Int>(), Random(7)))
+        assertEquals(listOf(1), PlaybackQueueShuffler.shuffled(listOf(1), Random(7)))
     }
 
     @Test

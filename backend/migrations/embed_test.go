@@ -218,3 +218,130 @@ func TestEmbeddedRefreshTokenFamilyMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedStage4RecommendationMigration(t *testing.T) {
+	const migrationName = "00005_stage4_recommendation.sql"
+	content, err := fs.ReadFile(FS, migrationName)
+	if err != nil {
+		t.Fatalf("read embedded migration %s: %v", migrationName, err)
+	}
+	sql := string(content)
+	upIndex := strings.Index(sql, "-- +goose Up")
+	downIndex := strings.Index(sql, "-- +goose Down")
+	if upIndex == -1 || downIndex == -1 || upIndex >= downIndex {
+		t.Fatal("stage 4 migration must define Up before Down")
+	}
+	up, down := sql[upIndex:downIndex], sql[downIndex:]
+
+	for _, table := range []string{"user_dislikes", "user_profiles"} {
+		if !strings.Contains(up, "CREATE TABLE IF NOT EXISTS "+table) {
+			t.Errorf("stage 4 Up migration does not create table %s", table)
+		}
+		if !strings.Contains(down, "DROP TABLE IF EXISTS "+table+";") {
+			t.Errorf("stage 4 Down migration does not drop table %s", table)
+		}
+	}
+	for _, fragment := range []string{
+		"ALTER TABLE tracks",
+		"ADD COLUMN IF NOT EXISTS artist_id",
+		"ADD COLUMN IF NOT EXISTS genres JSONB",
+		"ADD COLUMN IF NOT EXISTS release_year",
+		"ADD COLUMN IF NOT EXISTS popularity",
+		"ALTER TABLE listening_events",
+		"ADD COLUMN IF NOT EXISTS listened_ms",
+		"ADD COLUMN IF NOT EXISTS duration_ms",
+		"ADD COLUMN IF NOT EXISTS session_id",
+		"add_to_playlist",
+		"CREATE UNIQUE INDEX IF NOT EXISTS idx_user_dislikes_user_track",
+		"CREATE UNIQUE INDEX IF NOT EXISTS idx_user_dislikes_user_artist",
+		"CREATE INDEX IF NOT EXISTS idx_similar_tracks_source_fetched",
+	} {
+		if !strings.Contains(up, fragment) {
+			t.Errorf("stage 4 Up migration does not contain %q", fragment)
+		}
+	}
+}
+
+func TestEmbeddedRecommendationSettingsMigration(t *testing.T) {
+	const migrationName = "00006_recommendation_settings.sql"
+	content, err := fs.ReadFile(FS, migrationName)
+	if err != nil {
+		t.Fatalf("read embedded migration %s: %v", migrationName, err)
+	}
+	sql := string(content)
+	upIndex := strings.Index(sql, "-- +goose Up")
+	downIndex := strings.Index(sql, "-- +goose Down")
+	if upIndex == -1 || downIndex == -1 || upIndex >= downIndex {
+		t.Fatal("recommendation settings migration must define Up before Down")
+	}
+	up, down := sql[upIndex:downIndex], sql[downIndex:]
+	for _, fragment := range []string{
+		"CREATE TABLE IF NOT EXISTS recommendation_settings",
+		"graph_discovery_weight",
+		"familiar_unplayed_hours",
+		"skip_penalty_multiplier",
+		"anti_clump_window",
+		"INSERT INTO recommendation_settings",
+		"idx_reco_impressions_shown_at",
+		"idx_listening_events_type_created",
+	} {
+		if !strings.Contains(up, fragment) {
+			t.Errorf("recommendation settings Up migration does not contain %q", fragment)
+		}
+	}
+	for _, fragment := range []string{
+		"DROP INDEX IF EXISTS idx_listening_events_type_created;",
+		"DROP INDEX IF EXISTS idx_reco_impressions_shown_at;",
+		"DROP TABLE IF EXISTS recommendation_settings;",
+	} {
+		if !strings.Contains(down, fragment) {
+			t.Errorf("recommendation settings Down migration does not contain %q", fragment)
+		}
+	}
+}
+
+func TestEmbeddedStage4DislikeFiltersMigration(t *testing.T) {
+	const migrationName = "00007_stage4_dislike_filters.sql"
+	content, err := fs.ReadFile(FS, migrationName)
+	if err != nil {
+		t.Fatalf("read embedded migration %s: %v", migrationName, err)
+	}
+	sql := string(content)
+	upIndex := strings.Index(sql, "-- +goose Up")
+	downIndex := strings.Index(sql, "-- +goose Down")
+	if upIndex == -1 || downIndex == -1 || upIndex >= downIndex {
+		t.Fatal("stage 4 dislike filters migration must define Up before Down")
+	}
+	up, down := sql[upIndex:downIndex], sql[downIndex:]
+	for _, fragment := range []string{
+		"ADD COLUMN IF NOT EXISTS song_key TEXT",
+		"ADD COLUMN IF NOT EXISTS external_id TEXT",
+		"DROP CONSTRAINT IF EXISTS user_dislikes_check",
+		"OR (song_key IS NOT NULL AND btrim(song_key) <> '')",
+		"OR (external_id IS NOT NULL AND btrim(external_id) <> '')",
+		"idx_user_dislikes_user_song_key",
+		"idx_user_dislikes_user_external_id",
+		"idx_user_dislikes_song_key",
+		"idx_user_dislikes_external_id",
+		"'soft_skip'",
+		"listening_events_event_type_check",
+	} {
+		if !strings.Contains(up, fragment) {
+			t.Errorf("stage 4 dislike filters Up migration does not contain %q", fragment)
+		}
+	}
+	for _, fragment := range []string{
+		"DROP INDEX IF EXISTS idx_user_dislikes_external_id",
+		"DROP INDEX IF EXISTS idx_user_dislikes_song_key",
+		"DROP INDEX IF EXISTS idx_user_dislikes_user_external_id",
+		"DROP INDEX IF EXISTS idx_user_dislikes_user_song_key",
+		"DROP COLUMN IF EXISTS external_id",
+		"DROP COLUMN IF EXISTS song_key",
+		"DELETE FROM listening_events WHERE event_type = 'soft_skip'",
+		"listening_events_event_type_check",
+	} {
+		if !strings.Contains(down, fragment) {
+			t.Errorf("stage 4 dislike filters Down migration does not contain %q", fragment)
+		}
+	}
+}

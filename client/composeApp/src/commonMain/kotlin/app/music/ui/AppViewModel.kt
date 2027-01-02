@@ -3,6 +3,9 @@ package app.music.ui
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.music.domain.AdminRepository
+import app.music.domain.AppLanguage
+import app.music.domain.AppThemeMode
+import app.music.domain.AuthenticationExpiredException
 import app.music.domain.AudioPlayerController
 import app.music.domain.AuthRepository
 import app.music.domain.LibraryPage
@@ -18,21 +21,27 @@ import app.music.domain.SettingsRepository
 import app.music.domain.Track
 import app.music.domain.TrackDownloadManager
 import app.music.domain.User
+import app.music.domain.newRecommendationSessionId
 import app.music.domain.downloadKey
 import app.music.domain.downloadSourceKey
 import app.music.domain.sameServerOrigin
 import app.music.extractor.AudioSourceProvider
 import app.music.lyrics.LrcParser
 import app.music.navigation.AppDestination
+import app.music.player.ConsecutiveSkipTracker
 import app.music.player.PlaybackNavigationDispatcher
+import app.music.player.PlaybackQueuePlanner
+import app.music.player.PlaybackQueueShuffler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlin.random.Random
 
 class AppViewModel(
     private val authRepository: AuthRepository,
@@ -42,10 +51,15 @@ class AppViewModel(
     private val audioPlayerController: AudioPlayerController,
     private val trackDownloadManager: TrackDownloadManager,
     private val adminRepository: AdminRepository,
+    private val random: Random = Random.Default,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
-        AppUiState(settingsDraft = readSettingsDraft()),
+        AppUiState(
+            language = readLanguage(),
+            themeMode = readThemeMode(),
+            settingsDraft = readSettingsDraft(),
+        ),
     )
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
@@ -54,6 +68,7 @@ class AppViewModel(
     private var favoritesJob: Job? = null
     private var waveJob: Job? = null
     private var waveLoadJob: Job? = null
+    private var waveRetryJob: Job? = null
     private var playlistsJob: Job? = null
     private var playlistDetailJob: Job? = null
     private var addToPlaylistLoadJob: Job? = null
@@ -65,10 +80,14 @@ class AppViewModel(
     private val reactionJobs = mutableMapOf<String, Job>()
     private val waveExcludedTrackKeys = mutableSetOf<String>()
     private var waveContinuationBlocked = false
+    private var waveBlockedPlaybackToken: String? = null
+    private var waveLowYieldStreak = 0
+    private val skipTracker = ConsecutiveSkipTracker()
 
     init {
         viewModelScope.launch {
             audioPlayerController.state.collect { playback ->
+                val shouldRebuildTail = skipTracker.onPlayback(playback)
                 _uiState.update { state ->
                     val updatedWave = if (state.wave.isActive) {
                         val playbackRecommendationId = playback.currentRecommendationId
@@ -111,7 +130,11 @@ class AppViewModel(
                         playerExpanded = state.playerExpanded && playback.currentTrack != null,
                     )
                 }
-                maybeAutoContinueWave(playback)
+                if (shouldRebuildTail) {
+                    rebuildWaveTail(advanceAfterLoad = false)
+                } else {
+                    maybeAutoContinueWave(playback)
+                }
             }
         }
 
@@ -132,6 +155,9 @@ class AppViewModel(
                 true
             }
         }
+        PlaybackNavigationDispatcher.registerDislikeAndSkip {
+            dislikeAndSkipFromNotification()
+        }
         viewModelScope.launch {
             _uiState.collect { state ->
                 val trackId = state.playback.currentTrack
@@ -139,10 +165,12 @@ class AppViewModel(
                     ?.takeIf(String::isNotBlank)
                 PlaybackNavigationDispatcher.updateLikeState(
                     liked = trackId != null && state.reactionFor(trackId) == 1,
+                    disliked = trackId != null && state.reactionFor(trackId) == -1,
                     enabled = trackId != null && trackId !in state.pendingReactionIds,
                     trackId = trackId,
                     recommendationId = state.playback.currentRecommendationId
                         ?.takeIf(String::isNotBlank),
+                    language = state.language,
                 )
             }
         }
@@ -161,6 +189,16 @@ class AppViewModel(
             proxyConfig = settingsRepository.proxyConfig(),
         )
     }.getOrDefault(SettingsDraft())
+
+    private fun readLanguage(): AppLanguage = runCatching {
+        settingsRepository.language()
+    }.getOrDefault(AppLanguage.RUSSIAN)
+
+    private fun readThemeMode(): AppThemeMode = runCatching {
+        settingsRepository.themeMode()
+    }.getOrDefault(AppThemeMode.SYSTEM)
+
+    private fun currentStrings(): AppStrings = stringsFor(_uiState.value.language)
 
     fun retrySession() {
         restoreSession()
@@ -197,7 +235,7 @@ class AppViewModel(
                             session = SessionUiState.RestoreError(
                                 errorMessageFor(
                                     error,
-                                    "Не удалось связаться с сервером. Проверьте URL и подключение.",
+                                    currentStrings().messages.serverUnreachable,
                                 ),
                             ),
                         )
@@ -238,9 +276,14 @@ class AppViewModel(
         cancelFeatureJobs()
         resetTransientState()
         runCatching { authRepository.logout() }
-        val notice = error?.let {
-            errorMessageFor(it, "Сессия истекла, войдите снова.")
-        } ?: "Сессия истекла, войдите снова."
+        val strings = currentStrings()
+        val notice = if (error is AuthenticationExpiredException) {
+            strings.messages.sessionExpired
+        } else {
+            error?.let {
+                errorMessageFor(it, strings.messages.sessionExpired)
+            } ?: strings.messages.sessionExpired
+        }
         _uiState.update { state ->
             state.copy(
                 session = SessionUiState.LoggedOut,
@@ -265,6 +308,7 @@ class AppViewModel(
         favoritesJob?.cancel()
         waveJob?.cancel()
         waveLoadJob?.cancel()
+        waveRetryJob?.cancel()
         playlistsJob?.cancel()
         playlistDetailJob?.cancel()
         addToPlaylistLoadJob?.cancel()
@@ -280,6 +324,9 @@ class AppViewModel(
     private fun resetTransientState() {
         waveExcludedTrackKeys.clear()
         waveContinuationBlocked = false
+        waveBlockedPlaybackToken = null
+        waveLowYieldStreak = 0
+        skipTracker.reset()
         _uiState.update { state ->
             state.copy(
                 destination = AppDestination.WAVE,
@@ -335,19 +382,21 @@ class AppViewModel(
         val state = _uiState.value
         val form = state.authForm
         if (form.isSubmitting) return
+        val strings = stringsFor(state.language)
 
         val authError = validateAuthInput(
             mode = form.mode,
             username = form.username,
             password = form.password,
             inviteCode = form.inviteCode,
+            strings = strings,
         )
         if (authError != null) {
             _uiState.update { it.copy(authForm = it.authForm.copy(error = authError)) }
             return
         }
 
-        val settingsError = validateSettingsDraft(state.settingsDraft)
+        val settingsError = validateSettingsDraft(state.settingsDraft, strings)
         if (settingsError != null) {
             _uiState.update { it.copy(authForm = it.authForm.copy(error = settingsError)) }
             return
@@ -362,7 +411,9 @@ class AppViewModel(
             _uiState.update {
                 it.copy(
                     authForm = it.authForm.copy(
-                        error = "Не удалось сохранить настройки подключения: ${errorMessageFor(error)}",
+                        error = strings.messages.connectionSaveFailed(
+                            errorMessageFor(error, strings.validation.requestFailed),
+                        ),
                     ),
                 )
             }
@@ -401,7 +452,7 @@ class AppViewModel(
                             isSubmitting = false,
                             error = errorMessageFor(
                                 error,
-                                "Не удалось войти. Попробуйте ещё раз.",
+                                strings.messages.loginFailed,
                             ),
                         ),
                     )
@@ -472,7 +523,8 @@ class AppViewModel(
 
     fun saveSettings() {
         val draft = _uiState.value.settingsDraft
-        val validationError = validateSettingsDraft(draft)
+        val strings = currentStrings()
+        val validationError = validateSettingsDraft(draft, strings)
         if (validationError != null) {
             _uiState.update {
                 it.copy(settingsMessage = null, settingsError = validationError)
@@ -490,7 +542,9 @@ class AppViewModel(
             _uiState.update {
                 it.copy(
                     settingsMessage = null,
-                    settingsError = "Не удалось сохранить настройки: ${errorMessageFor(error)}",
+                    settingsError = strings.messages.settingsSaveFailed(
+                        errorMessageFor(error, strings.validation.requestFailed),
+                    ),
                 )
             }
             return
@@ -504,10 +558,31 @@ class AppViewModel(
         _uiState.update {
             it.copy(
                 settingsDraft = it.settingsDraft.copy(serverUrl = normalizedUrl),
-                settingsMessage = "Настройки сохранены",
+                settingsMessage = strings.messages.settingsSaved,
                 settingsError = null,
             )
         }
+    }
+
+    fun selectLanguage(language: AppLanguage) {
+        if (_uiState.value.language == language) return
+        runCatching { settingsRepository.setLanguage(language) }
+        _uiState.update { state ->
+            state.copy(
+                language = language,
+                authNotice = null,
+                authForm = state.authForm.copy(error = null),
+                settingsMessage = null,
+                settingsError = null,
+                snackbarMessage = null,
+            )
+        }
+    }
+
+    fun selectThemeMode(mode: AppThemeMode) {
+        if (_uiState.value.themeMode == mode) return
+        runCatching { settingsRepository.setThemeMode(mode) }
+        _uiState.update { it.copy(themeMode = mode) }
     }
 
     private fun handleServerOriginChanged() {
@@ -517,7 +592,7 @@ class AppViewModel(
         _uiState.update { state ->
             state.copy(
                 session = SessionUiState.LoggedOut,
-                authNotice = "Сервер изменён. Войдите снова.",
+                authNotice = stringsFor(state.language).messages.serverChanged,
                 authForm = AuthFormUiState(),
                 settingsDraft = readSettingsDraft(),
                 settingsMessage = null,
@@ -643,7 +718,7 @@ class AppViewModel(
                                     isOverviewRefreshing = false,
                                     overviewError = errorMessageFor(
                                         error,
-                                        "Не удалось загрузить статистику.",
+                                        currentStrings().messages.adminStatsLoadFailed,
                                     ),
                                 ),
                             )
@@ -698,7 +773,7 @@ class AppViewModel(
                                 isInvitesLoading = false,
                                 invitesError = errorMessageFor(
                                     error,
-                                    "Не удалось загрузить приглашения.",
+                                    currentStrings().messages.adminInvitesLoadFailed,
                                 ),
                             ),
                         )
@@ -757,7 +832,7 @@ class AppViewModel(
                                 isLoadingMoreInvites = false,
                                 invitesError = errorMessageFor(
                                     error,
-                                    "Не удалось загрузить приглашения.",
+                                    currentStrings().messages.adminInvitesLoadFailed,
                                 ),
                             ),
                         )
@@ -782,6 +857,7 @@ class AppViewModel(
     fun createInvite() {
         val state = _uiState.value
         if (!state.isAdmin) return
+        val strings = stringsFor(state.language)
         val admin = state.admin
         if (admin.isCreatingInvite) return
         val hours = admin.inviteDurationHours
@@ -789,7 +865,7 @@ class AppViewModel(
             _uiState.update { current ->
                 current.copy(
                     admin = current.admin.copy(
-                        createInviteError = "Укажите срок действия приглашения",
+                        createInviteError = strings.messages.adminInvalidInviteDuration,
                         createdInvite = null,
                     ),
                 )
@@ -836,7 +912,7 @@ class AppViewModel(
                                 isCreatingInvite = false,
                                 createInviteError = errorMessageFor(
                                     error,
-                                    "Не удалось создать приглашение.",
+                                    currentStrings().messages.adminInviteCreateFailed,
                                 ),
                                 createdInvite = null,
                             ),
@@ -877,6 +953,7 @@ class AppViewModel(
 
     fun submitSearch() {
         val query = _uiState.value.search.query.trim()
+        val strings = currentStrings()
         searchJob?.cancel()
         if (query.isEmpty()) {
             _uiState.update { state ->
@@ -885,7 +962,7 @@ class AppViewModel(
                         isLoading = false,
                         hasSearched = false,
                         results = emptyList(),
-                        error = "Введите поисковый запрос",
+                        error = strings.messages.searchEmptyQuery,
                     ),
                 )
             }
@@ -930,7 +1007,7 @@ class AppViewModel(
                                 results = emptyList(),
                                 error = errorMessageFor(
                                     error,
-                                    "Не удалось выполнить поиск. Проверьте подключение.",
+                                    currentStrings().messages.searchFailed,
                                 ),
                             ),
                         )
@@ -968,7 +1045,11 @@ class AppViewModel(
     fun retryWave() {
         val state = _uiState.value
         if (state.wave.isActive && state.wave.items.isNotEmpty()) {
+            waveRetryJob?.cancel()
+            waveRetryJob = null
             waveContinuationBlocked = false
+            waveBlockedPlaybackToken = null
+            waveLowYieldStreak = 0
             launchWaveBatch(
                 auto = false,
                 advanceIfEnded = state.playback.status == PlaybackStatus.ENDED,
@@ -981,38 +1062,69 @@ class AppViewModel(
     fun startWave() {
         waveJob?.cancel()
         waveLoadJob?.cancel()
+        waveRetryJob?.cancel()
+        waveRetryJob = null
         waveExcludedTrackKeys.clear()
         waveContinuationBlocked = false
+        waveBlockedPlaybackToken = null
+        waveLowYieldStreak = 0
+        skipTracker.reset()
+        val sessionId = newRecommendationSessionId()
         _uiState.update {
-            it.copy(wave = WaveUiState(isLoading = true))
+            it.copy(wave = WaveUiState(isLoading = true, sessionId = sessionId))
         }
         waveJob = viewModelScope.launch {
             try {
-                val response = musicRepository.recommendationWave(WAVE_BATCH_SIZE)
-                val items = response.items
+                var resolvedSessionId = sessionId
+                var batchId: String? = null
+                var coldStart = false
+                val collected = ArrayList<RecommendationItem>()
+                val existingKeys = mutableSetOf<String>()
+                val existingRecommendationIds = mutableSetOf<String>()
+                var attempts = 0
+                while (true) {
+                    if (attempts > 0) {
+                        delay(WAVE_RETRY_DELAY_MS)
+                    }
+                    val fetch = requestWaveBatchOnce(
+                        sessionId = resolvedSessionId,
+                        existingKeys = existingKeys,
+                        existingRecommendationIds = existingRecommendationIds,
+                    )
+                    attempts++
+                    fetch.sessionId?.let { resolvedSessionId = it }
+                    fetch.batchId?.let { batchId = it }
+                    coldStart = coldStart || fetch.coldStart
+                    collected += fetch.acceptedItems
+                    if (fetch.acceptedItems.isNotEmpty()) break
+                    if (attempts >= 1 + MAX_WAVE_LOW_YIELD_RETRIES) break
+                }
+                val items = collected
                 if (items.isEmpty()) {
                     _uiState.update {
                         it.copy(
                             wave = WaveUiState(
                                 isLoading = false,
                                 hasLoaded = true,
-                                batchId = response.batchId,
-                                coldStart = response.coldStart,
-                                message = "Пока не удалось подобрать треки для волны.",
+                                batchId = batchId,
+                                sessionId = resolvedSessionId,
+                                coldStart = coldStart,
+                                message = currentStrings().messages.waveNoTracks,
                             ),
                         )
                     }
                     return@launch
                 }
-                val coldMessage = if (response.coldStart) COLD_START_MESSAGE else null
+                val coldMessage = if (coldStart) currentStrings().messages.coldStartNotice else null
                 _uiState.update {
                     it.copy(
                         wave = WaveUiState(
                             isLoading = true,
                             isActive = true,
                             hasLoaded = true,
-                            batchId = response.batchId,
-                            coldStart = response.coldStart,
+                            batchId = batchId,
+                            sessionId = resolvedSessionId,
+                            coldStart = coldStart,
                             items = items,
                             current = items.first(),
                             upcoming = items.drop(1),
@@ -1020,6 +1132,7 @@ class AppViewModel(
                         ),
                     )
                 }
+                skipTracker.reset()
                 audioPlayerController.playQueue(
                     items.map { QueueItem(it.track, it.recommendationId) },
                     startIndex = 0,
@@ -1034,6 +1147,10 @@ class AppViewModel(
                         ),
                     )
                 }
+                handleLowYieldAfterBatch(
+                    acceptedCount = items.size,
+                    priorLowYieldStreak = attempts,
+                )
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
@@ -1047,7 +1164,7 @@ class AppViewModel(
                                 hasLoaded = true,
                                 error = errorMessageFor(
                                     error,
-                                    "Не удалось запустить волну. Попробуйте ещё раз.",
+                                    currentStrings().messages.waveStartFailed,
                                 ),
                             ),
                         )
@@ -1060,8 +1177,16 @@ class AppViewModel(
     private fun maybeAutoContinueWave(playback: PlaybackState) {
         val state = _uiState.value
         val wave = state.wave
-        if (!wave.isActive || wave.isLoading || waveContinuationBlocked) return
+        if (!wave.isActive || wave.isLoading) return
         if (waveLoadJob?.isActive == true) return
+        if (waveRetryJob?.isActive == true) return
+        val playbackToken = wavePlaybackToken(playback)
+        if (waveContinuationBlocked) {
+            if (waveBlockedPlaybackToken == playbackToken) return
+            waveContinuationBlocked = false
+            waveBlockedPlaybackToken = null
+            waveLowYieldStreak = 0
+        }
         val remaining = remainingQueueCount(playback)
         if (remaining <= WAVE_PREFETCH_THRESHOLD || playback.status == PlaybackStatus.ENDED) {
             launchWaveBatch(
@@ -1075,7 +1200,7 @@ class AppViewModel(
         if (!_uiState.value.wave.isActive) return
         if (_uiState.value.wave.isLoading) return
         if (waveLoadJob?.isActive == true) return
-        if (auto && waveContinuationBlocked) return
+        if (auto && (waveContinuationBlocked || waveRetryJob?.isActive == true)) return
         _uiState.update { state ->
             state.copy(wave = state.wave.copy(isLoading = true, error = null))
         }
@@ -1085,64 +1210,75 @@ class AppViewModel(
     }
 
     private suspend fun loadWaveBatch(auto: Boolean, advanceIfEnded: Boolean): Boolean {
+        val sessionId = _uiState.value.wave.sessionId
+            ?.takeIf(String::isNotBlank)
+            ?: newRecommendationSessionId()
+        if (_uiState.value.wave.sessionId.isNullOrBlank()) {
+            _uiState.update { state ->
+                state.copy(wave = state.wave.copy(sessionId = sessionId))
+            }
+        }
         if (!_uiState.value.wave.isLoading) {
             _uiState.update { state ->
                 state.copy(wave = state.wave.copy(isLoading = true, error = null))
             }
         }
         return try {
-            val response = musicRepository.recommendationWave(WAVE_BATCH_SIZE)
             val snapshot = _uiState.value
-            val existingKeys = snapshot.playback.queueItems
-                .map { it.track.playbackKey }
-                .toMutableSet()
-                .apply { snapshot.wave.upcoming.forEach { add(it.track.playbackKey) } }
-            val existingRecommendationIds = snapshot.playback.queueItems
+            val existingKeys = mutableSetOf<String>()
+            snapshot.playback.queueItems.forEach { existingKeys += it.track.playbackKey }
+            snapshot.wave.upcoming.forEach { existingKeys += it.track.playbackKey }
+            snapshot.wave.items.forEach { existingKeys += it.track.playbackKey }
+            val existingRecommendationIds = mutableSetOf<String>()
+            snapshot.playback.queueItems
                 .mapNotNull { it.recommendationId?.takeIf(String::isNotBlank) }
-                .toMutableSet()
-                .apply {
-                    snapshot.wave.upcoming.forEach { add(it.recommendationId) }
-                }
+                .forEach(existingRecommendationIds::add)
+            snapshot.wave.upcoming.forEach { existingRecommendationIds += it.recommendationId }
+            snapshot.wave.items.forEach { existingRecommendationIds += it.recommendationId }
 
-            val accepted = response.items
-                .asSequence()
-                .filter { it.recommendationId.isNotBlank() }
-                .filter { item ->
-                    val key = item.track.playbackKey
-                    key !in waveExcludedTrackKeys &&
-                        key !in existingKeys &&
-                        item.recommendationId !in existingRecommendationIds
-                }
-                .distinctBy { it.track.playbackKey }
-                .toList()
+            val fetch = requestWaveBatchOnce(
+                sessionId = sessionId,
+                existingKeys = existingKeys,
+                existingRecommendationIds = existingRecommendationIds,
+            )
+            val resolvedSessionId = fetch.sessionId ?: sessionId
+            val accepted = fetch.acceptedItems
 
             if (accepted.isEmpty()) {
-                waveContinuationBlocked = true
                 _uiState.update { state ->
                     state.copy(
                         wave = state.wave.copy(
                             isLoading = false,
                             hasLoaded = true,
+                            batchId = fetch.batchId ?: state.wave.batchId,
+                            sessionId = resolvedSessionId,
+                            coldStart = state.wave.coldStart || fetch.coldStart,
                             error = null,
-                            message = "Новых рекомендаций пока нет.",
+                            message = currentStrings().messages.waveNoNew,
                         ),
                     )
                 }
+                handleLowYieldAfterBatch(acceptedCount = 0)
                 return false
             }
 
             val acceptedItems = accepted
             val queueItems = acceptedItems.map { QueueItem(it.track, it.recommendationId) }
-            val coldMessage = if (response.coldStart) COLD_START_MESSAGE else null
+            val coldMessage = if (fetch.coldStart) {
+                currentStrings().messages.coldStartNotice
+            } else {
+                null
+            }
             _uiState.update { state ->
                 state.copy(
                     wave = state.wave.copy(
                         isLoading = true,
                         hasLoaded = true,
-                        batchId = response.batchId.takeIf(String::isNotBlank) ?: state.wave.batchId,
-                        coldStart = state.wave.coldStart || response.coldStart,
+                        batchId = fetch.batchId ?: state.wave.batchId,
+                        sessionId = resolvedSessionId,
+                        coldStart = state.wave.coldStart || fetch.coldStart,
                         items = state.wave.items + acceptedItems,
-                        message = if (state.wave.coldStart || response.coldStart) {
+                        message = if (state.wave.coldStart || fetch.coldStart) {
                             state.wave.message ?: coldMessage
                         } else {
                             null
@@ -1156,15 +1292,16 @@ class AppViewModel(
             val queueWasEmpty = beforePlayback.currentTrack == null ||
                 (beforePlayback.queueItems.isEmpty() && beforePlayback.queue.isEmpty())
             if (queueWasEmpty) {
+                skipTracker.reset()
                 audioPlayerController.playQueue(queueItems, startIndex = 0)
             } else {
                 audioPlayerController.appendQueue(queueItems)
                 if (advanceIfEnded && beforePlayback.status == PlaybackStatus.ENDED) {
+                    skipTracker.reset()
                     audioPlayerController.next()
                 }
             }
 
-            waveContinuationBlocked = false
             val latestPlayback = audioPlayerController.state.value
             _uiState.update { state ->
                 state.copy(
@@ -1175,6 +1312,7 @@ class AppViewModel(
                     ),
                 )
             }
+            handleLowYieldAfterBatch(acceptedCount = acceptedItems.size)
             true
         } catch (error: CancellationException) {
             throw error
@@ -1182,14 +1320,14 @@ class AppViewModel(
             if (isAuthenticationExpired(error)) {
                 handleSessionExpired(error)
             } else {
-                waveContinuationBlocked = auto
+                blockWaveAutoContinuation(audioPlayerController.state.value)
                 _uiState.update { state ->
                     state.copy(
                         wave = state.wave.copy(
                             isLoading = false,
                             error = errorMessageFor(
                                 error,
-                                "Не удалось загрузить продолжение волны.",
+                                currentStrings().messages.waveContinueFailed,
                             ),
                         ),
                     )
@@ -1198,6 +1336,223 @@ class AppViewModel(
             false
         }
     }
+
+    private suspend fun requestWaveBatchOnce(
+        sessionId: String,
+        existingKeys: MutableSet<String>,
+        existingRecommendationIds: MutableSet<String>,
+    ): WaveBatchFetch {
+        safeFlushPendingEvents()
+        val response = musicRepository.recommendationWave(WAVE_BATCH_SIZE, sessionId)
+        val accepted = ArrayList<RecommendationItem>()
+        for (item in response.items) {
+            if (item.recommendationId.isBlank()) continue
+            val key = item.track.playbackKey
+            if (key in waveExcludedTrackKeys ||
+                key in existingKeys ||
+                item.recommendationId in existingRecommendationIds
+            ) {
+                continue
+            }
+            if (musicRepository.isTrackBlocked(item.track)) {
+                waveExcludedTrackKeys += key
+                continue
+            }
+            existingKeys += key
+            existingRecommendationIds += item.recommendationId
+            accepted += item
+        }
+        return WaveBatchFetch(
+            batchId = response.batchId.takeIf(String::isNotBlank),
+            sessionId = response.sessionId?.takeIf(String::isNotBlank),
+            coldStart = response.coldStart,
+            acceptedItems = accepted,
+        )
+    }
+
+    private suspend fun safeFlushPendingEvents() {
+        try {
+            musicRepository.flushPendingEvents()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            // Telemetry delivery is best-effort and must not block a fresh wave.
+        }
+    }
+
+    private fun handleLowYieldAfterBatch(
+        acceptedCount: Int,
+        priorLowYieldStreak: Int? = null,
+    ) {
+        if (acceptedCount >= MIN_WAVE_BATCH_VALID_ITEMS) {
+            waveLowYieldStreak = 0
+            waveRetryJob?.cancel()
+            waveRetryJob = null
+            waveContinuationBlocked = false
+            waveBlockedPlaybackToken = null
+            return
+        }
+        waveLowYieldStreak = priorLowYieldStreak ?: (waveLowYieldStreak + 1)
+        if (waveLowYieldStreak <= MAX_WAVE_LOW_YIELD_RETRIES) {
+            scheduleWaveRetry()
+        } else {
+            waveRetryJob?.cancel()
+            waveRetryJob = null
+            blockWaveAutoContinuation(audioPlayerController.state.value)
+        }
+    }
+
+    private fun scheduleWaveRetry() {
+        if (!_uiState.value.wave.isActive) return
+        waveRetryJob?.cancel()
+        blockWaveAutoContinuation(audioPlayerController.state.value)
+        waveRetryJob = viewModelScope.launch {
+            delay(WAVE_RETRY_DELAY_MS)
+            waveRetryJob = null
+            if (!_uiState.value.wave.isActive) return@launch
+            if (waveLoadJob?.isActive == true) return@launch
+            _uiState.update { state ->
+                state.copy(wave = state.wave.copy(isLoading = true, error = null))
+            }
+            waveLoadJob = viewModelScope.launch {
+                val advanceIfEnded =
+                    audioPlayerController.state.value.status == PlaybackStatus.ENDED
+                loadWaveBatch(auto = true, advanceIfEnded = advanceIfEnded)
+            }
+        }
+    }
+
+    private fun blockWaveAutoContinuation(playback: PlaybackState) {
+        waveContinuationBlocked = true
+        waveBlockedPlaybackToken = wavePlaybackToken(playback)
+    }
+
+    private fun wavePlaybackToken(playback: PlaybackState): String {
+        val item = playback.queueItems.getOrNull(playback.currentIndex)
+        val recommendationId = playback.currentRecommendationId
+            ?: item?.recommendationId
+        val trackKey = item?.track?.playbackKey
+            ?: playback.currentTrack?.playbackKey
+        return "${playback.currentIndex}:${recommendationId ?: trackKey}:${playback.status == PlaybackStatus.ENDED}"
+    }
+
+    private fun rebuildWaveTail(advanceAfterLoad: Boolean) {
+        val state = _uiState.value
+        if (!state.wave.isActive) return
+
+        waveRetryJob?.cancel()
+        waveRetryJob = null
+        waveLoadJob?.cancel()
+        waveLoadJob = null
+        waveContinuationBlocked = false
+        waveBlockedPlaybackToken = null
+        waveLowYieldStreak = 0
+
+        val playback = audioPlayerController.state.value
+        val currentItem = playback.queueItems.getOrNull(playback.currentIndex)
+            ?: playback.currentTrack?.let {
+                QueueItem(it, playback.currentRecommendationId)
+            }
+        if (currentItem == null) {
+            _uiState.update { current ->
+                current.copy(
+                    wave = current.wave.copy(
+                        isLoading = true,
+                        items = emptyList(),
+                        current = null,
+                        upcoming = emptyList(),
+                        error = null,
+                    ),
+                )
+            }
+            waveLoadJob = viewModelScope.launch {
+                loadWaveBatch(auto = false, advanceIfEnded = false)
+            }
+            return
+        }
+
+        _uiState.update { current ->
+            val kept = current.wave.items.firstOrNull {
+                it.recommendationId == currentItem.recommendationId
+            } ?: current.wave.current?.takeIf {
+                it.recommendationId == currentItem.recommendationId
+            }
+            current.copy(
+                wave = current.wave.copy(
+                    isLoading = true,
+                    items = listOfNotNull(kept),
+                    current = kept,
+                    upcoming = emptyList(),
+                    error = null,
+                ),
+            )
+        }
+
+        waveLoadJob = viewModelScope.launch {
+            try {
+                val latestBeforeTrim = audioPlayerController.state.value
+                val retained = latestBeforeTrim.queueItems
+                    .getOrNull(latestBeforeTrim.currentIndex)
+                    ?: currentItem
+                audioPlayerController.replaceQueue(listOf(retained), startIndex = 0)
+                val trimmedPlayback = audioPlayerController.state.value
+                _uiState.update { current ->
+                    current.copy(
+                        playback = trimmedPlayback,
+                        wave = syncWaveState(
+                            current.wave.copy(isLoading = true),
+                            trimmedPlayback,
+                        ),
+                    )
+                }
+                if (!_uiState.value.wave.isActive) return@launch
+                loadWaveBatch(auto = false, advanceIfEnded = false)
+                if (advanceAfterLoad) {
+                    val latest = audioPlayerController.state.value
+                    if (latest.hasNext) {
+                        skipTracker.reset()
+                        audioPlayerController.next()
+                        val advanced = audioPlayerController.state.value
+                        _uiState.update { current ->
+                            current.copy(
+                                playback = advanced,
+                                wave = syncWaveState(
+                                    current.wave.copy(isLoading = false),
+                                    advanced,
+                                ),
+                            )
+                        }
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                if (isAuthenticationExpired(error)) {
+                    handleSessionExpired(error)
+                } else {
+                    blockWaveAutoContinuation(audioPlayerController.state.value)
+                    _uiState.update { current ->
+                        current.copy(
+                            wave = current.wave.copy(
+                                isLoading = false,
+                                error = errorMessageFor(
+                                    error,
+                                    currentStrings().messages.waveRebuildFailed,
+                                ),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private data class WaveBatchFetch(
+        val batchId: String?,
+        val sessionId: String?,
+        val coldStart: Boolean,
+        val acceptedItems: List<RecommendationItem>,
+    )
 
     private fun syncWaveState(wave: WaveUiState, playback: PlaybackState): WaveUiState {
         if (!wave.isActive) return wave
@@ -1217,13 +1572,19 @@ class AppViewModel(
     private fun deactivateWave() {
         waveJob?.cancel()
         waveLoadJob?.cancel()
+        waveRetryJob?.cancel()
+        waveRetryJob = null
         waveExcludedTrackKeys.clear()
         waveContinuationBlocked = false
+        waveBlockedPlaybackToken = null
+        waveLowYieldStreak = 0
+        skipTracker.reset()
         _uiState.update { state ->
             state.copy(
                 wave = state.wave.copy(
                     isLoading = false,
                     isActive = false,
+                    sessionId = null,
                     current = null,
                     upcoming = emptyList(),
                     message = null,
@@ -1253,7 +1614,62 @@ class AppViewModel(
                         it.copy(
                             snackbarMessage = errorMessageFor(
                                 error,
-                                "Не удалось включить трек.",
+                                currentStrings().messages.trackPlayFailed,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun playFavoritesShuffled() {
+        val loadedTracks = _uiState.value.favorites.items
+            .distinctBy { it.playbackKey }
+        if (loadedTracks.isEmpty()) return
+        viewModelScope.launch {
+            val allTracks = if (_uiState.value.favorites.usingCache) {
+                emptyList()
+            } else {
+                try {
+                    musicRepository.allLikedTracks()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Throwable) {
+                    if (isAuthenticationExpired(error)) {
+                        handleSessionExpired(error)
+                        return@launch
+                    }
+                    emptyList()
+                }
+            }
+            val tracks = allTracks.ifEmpty { loadedTracks }
+                .distinctBy { it.playbackKey }
+            startShuffledQueue(
+                items = tracks.map { QueueItem(track = it) },
+                failureMessage = currentStrings().messages.trackPlayFailed,
+            )
+        }
+    }
+
+    private fun startShuffledQueue(items: List<QueueItem>, failureMessage: String) {
+        if (items.isEmpty()) return
+        val shuffled = PlaybackQueueShuffler.shuffled(items, random)
+        deactivateWave()
+        viewModelScope.launch {
+            try {
+                audioPlayerController.playQueue(shuffled, startIndex = 0)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                if (isAuthenticationExpired(error)) {
+                    handleSessionExpired(error)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            snackbarMessage = errorMessageFor(
+                                error,
+                                failureMessage,
                             ),
                         )
                     }
@@ -1266,7 +1682,7 @@ class AppViewModel(
         if (!_uiState.value.canDownloadTrack(track)) {
             _uiState.update {
                 it.copy(
-                    snackbarMessage = "Скачивать можно только треки из избранного и плейлистов",
+                    snackbarMessage = currentStrings().messages.downloadRestricted,
                 )
             }
             return
@@ -1301,7 +1717,7 @@ class AppViewModel(
                         it.copy(
                             snackbarMessage = errorMessageFor(
                                 error,
-                                "Не удалось переключить трек.",
+                                currentStrings().messages.trackSwitchFailed,
                             ),
                         )
                     }
@@ -1324,7 +1740,7 @@ class AppViewModel(
                         it.copy(
                             snackbarMessage = errorMessageFor(
                                 error,
-                                "Не удалось переключить трек.",
+                                currentStrings().messages.trackSwitchFailed,
                             ),
                         )
                     }
@@ -1419,7 +1835,8 @@ class AppViewModel(
         val cachedPage = cachedFavoritesOrNull()
         val cachedItems = cachedPage?.items.orEmpty()
         val cachedUsable = cachedItems.isNotEmpty()
-        val message = errorMessageFor(error, "Не удалось загрузить избранное.")
+        val strings = currentStrings()
+        val message = errorMessageFor(error, strings.messages.favoritesLoadFailed)
 
         _uiState.update { state ->
             val fallbackItems = when {
@@ -1452,7 +1869,7 @@ class AppViewModel(
                         isRefreshing = false,
                         hasLoaded = true,
                         usingCache = cachedUsable,
-                        error = "$message Показаны сохранённые треки.",
+                        error = "$message ${strings.messages.favoritesCachedSuffix}",
                     ),
                     reactions = reactions,
                 )
@@ -1507,7 +1924,9 @@ class AppViewModel(
                     musicRepository.resolveAndSync(track)
                 }
                 val canonicalId = canonical.id?.takeIf(String::isNotBlank)
-                    ?: throw IllegalStateException("Не удалось получить идентификатор трека.")
+                    ?: throw IllegalStateException(
+                        currentStrings().messages.trackIdMissing,
+                    )
                 musicRepository.setReaction(canonicalId, 1, null)
                 _uiState.update { current ->
                     val reactions = current.reactions.toMutableMap()
@@ -1539,7 +1958,7 @@ class AppViewModel(
                             pendingLikeKeys = current.search.pendingLikeKeys - key,
                         ),
                         reactions = reactions,
-                        snackbarMessage = "Добавлено в избранное",
+                        snackbarMessage = currentStrings().messages.addedToFavorites,
                     )
                 }
                 if (_uiState.value.isLoggedIn) {
@@ -1558,7 +1977,7 @@ class AppViewModel(
                             ),
                             snackbarMessage = errorMessageFor(
                                 error,
-                                "Не удалось добавить трек в избранное.",
+                                currentStrings().messages.addToFavoritesFailed,
                             ),
                         )
                     }
@@ -1569,6 +1988,130 @@ class AppViewModel(
 
     fun onDislike(track: Track) {
         submitReaction(track, -1)
+    }
+
+    fun onBanTrack(track: Track) {
+        val trackId = track.id?.takeIf(String::isNotBlank)
+        if (trackId == null && track.title.isBlank()) return
+        val recommendationId = recommendationIdFor(track)
+        viewModelScope.launch {
+            try {
+                musicRepository.recordDislike(track)
+                var reactionSaved = false
+                if (trackId != null) {
+                    try {
+                        musicRepository.setReaction(trackId, -1, recommendationId)
+                        reactionSaved = true
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Throwable) {
+                        if (isAuthenticationExpired(error)) {
+                            handleSessionExpired(error)
+                            return@launch
+                        }
+                    }
+                }
+                safeFlushPendingEvents()
+
+                val waveWasActive = _uiState.value.wave.isActive
+                val playback = audioPlayerController.state.value
+                val blockedItems = playback.queueItems.filter {
+                    PlaybackQueuePlanner.sameTrack(it.track, track)
+                }
+                blockedItems.forEach { waveExcludedTrackKeys += it.track.playbackKey }
+                val remaining = playback.queueItems.filterNot {
+                    PlaybackQueuePlanner.sameTrack(it.track, track)
+                }
+                val queueBecameEmpty = blockedItems.isNotEmpty() && remaining.isEmpty()
+                if (blockedItems.isNotEmpty()) {
+                    if (queueBecameEmpty) {
+                        audioPlayerController.stop()
+                    } else {
+                        val currentTrack = playback.currentTrack
+                        val currentWasBlocked = currentTrack != null &&
+                            PlaybackQueuePlanner.sameTrack(currentTrack, track)
+                        val retainedIndex = if (currentTrack != null && !currentWasBlocked) {
+                            remaining.indexOfFirst {
+                                PlaybackQueuePlanner.sameTrack(it.track, currentTrack)
+                            }
+                        } else {
+                            -1
+                        }
+                        val startIndex = if (retainedIndex >= 0) {
+                            retainedIndex
+                        } else {
+                            playback.currentIndex.coerceIn(0, remaining.lastIndex)
+                        }
+                        audioPlayerController.replaceQueue(remaining, startIndex)
+                    }
+                }
+
+                val latestPlayback = audioPlayerController.state.value
+                _uiState.update { state ->
+                    val reactions = state.reactions.toMutableMap()
+                    if (trackId != null) reactions[trackId] = -1
+                    val remainingFavorites = state.favorites.items.filterNot {
+                        PlaybackQueuePlanner.sameTrack(it, track)
+                    }
+                    val removedFavorites = state.favorites.items.size - remainingFavorites.size
+                    state.copy(
+                        playback = latestPlayback,
+                        reactions = reactions,
+                        favorites = state.favorites.copy(
+                            items = remainingFavorites,
+                            total = (state.favorites.total - removedFavorites)
+                                .coerceAtLeast(remainingFavorites.size),
+                        ),
+                        wave = state.wave.copy(
+                            items = state.wave.items.filterNot {
+                                PlaybackQueuePlanner.sameTrack(it.track, track)
+                            },
+                            current = state.wave.current?.takeUnless {
+                                PlaybackQueuePlanner.sameTrack(it.track, track)
+                            },
+                            upcoming = state.wave.upcoming.filterNot {
+                                PlaybackQueuePlanner.sameTrack(it.track, track)
+                            },
+                        ),
+                        snackbarMessage = currentStrings().messages.trackBlocked,
+                    )
+                }
+                when {
+                    waveWasActive && queueBecameEmpty -> startWave()
+                    _uiState.value.wave.isActive -> rebuildWaveTail(advanceAfterLoad = false)
+                    reactionSaved && _uiState.value.isLoggedIn -> loadFavorites(restart = true)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (isAuthenticationExpired(error)) {
+                    handleSessionExpired(error)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            snackbarMessage = errorMessageFor(
+                                error,
+                                currentStrings().messages.reactionSaveFailed,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun dislikeAndSkipFromNotification(): Boolean {
+        val state = _uiState.value
+        val track = state.playback.currentTrack ?: return false
+        val trackId = track.id?.takeIf(String::isNotBlank) ?: return false
+        if (trackId in state.pendingReactionIds) return false
+        submitReaction(
+            track = track,
+            requestedReaction = -1,
+            forceReaction = true,
+            skipAfter = true,
+        )
+        return true
     }
 
     private fun recommendationIdFor(track: Track): String? {
@@ -1582,11 +2125,36 @@ class AppViewModel(
                 ?.takeIf(String::isNotBlank)
     }
 
-    private fun submitReaction(track: Track, requestedReaction: Int) {
+    private fun submitReaction(
+        track: Track,
+        requestedReaction: Int,
+        forceReaction: Boolean = false,
+        skipAfter: Boolean = false,
+    ) {
         val trackId = track.id?.takeIf(String::isNotBlank)
         if (trackId == null) {
-            _uiState.update {
-                it.copy(snackbarMessage = "Реакция станет доступна после синхронизации трека.")
+            if (requestedReaction < 0) {
+                val recommendationId = recommendationIdFor(track)
+                _uiState.update {
+                    it.copy(
+                        snackbarMessage = currentStrings().messages.trackHiddenFromRecommendations,
+                    )
+                }
+                viewModelScope.launch {
+                    safeRecordDislike(track)
+                    if (recommendationId != null) {
+                        excludeTrackFromWave(track, recommendationId)
+                        rebuildWaveTail(advanceAfterLoad = true)
+                    } else {
+                        safeFlushPendingEvents()
+                    }
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        snackbarMessage = currentStrings().messages.reactionUnavailable,
+                    )
+                }
             }
             return
         }
@@ -1594,31 +2162,60 @@ class AppViewModel(
         if (trackId in state.pendingReactionIds) return
 
         val recommendationId = recommendationIdFor(track)
-        val nextReaction = toggleReaction(state.reactionFor(trackId), requestedReaction)
+        val nextReaction = if (forceReaction) {
+            requestedReaction
+        } else {
+            toggleReaction(state.reactionFor(trackId), requestedReaction)
+        }
         val shouldAdvanceWave = recommendationId != null && requestedReaction < 0 && nextReaction == -1
         _uiState.update {
             it.copy(pendingReactionIds = it.pendingReactionIds + trackId)
         }
+        if (skipAfter) {
+            viewModelScope.launch {
+                safeRecordDislike(track)
+                if (recommendationId != null) {
+                    excludeTrackFromWave(track, recommendationId)
+                }
+                val hadNextTrack = audioPlayerController.state.value.hasNext
+                skipCurrentTrackWithoutReturning(track)
+                if (_uiState.value.wave.isActive && recommendationId != null) {
+                    rebuildWaveTail(advanceAfterLoad = !hadNextTrack)
+                } else {
+                    safeFlushPendingEvents()
+                }
+            }
+        }
 
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
+                if (nextReaction == -1) {
+                    safeRecordDislike(track)
+                }
                 musicRepository.setReaction(trackId, nextReaction, recommendationId)
+                val reactionMessage = when (nextReaction) {
+                    1 -> currentStrings().messages.reactionLiked
+                    -1 -> currentStrings().messages.reactionDisliked
+                    else -> currentStrings().messages.reactionRemoved
+                }
                 _uiState.update { current ->
                     val reactions = current.reactions.toMutableMap()
                     reactions[trackId] = nextReaction
                     current.copy(
                         reactions = reactions,
                         pendingReactionIds = current.pendingReactionIds - trackId,
-                        snackbarMessage = when (nextReaction) {
-                            1 -> "Добавлено в избранное"
-                            -1 -> "Отмечено как «не нравится»"
-                            else -> "Реакция удалена"
-                        },
+                        snackbarMessage = reactionMessage,
                     )
                 }
-                if (shouldAdvanceWave) {
+                if (nextReaction == 1) {
+                    skipTracker.resetStreak()
+                }
+                if (shouldAdvanceWave && !skipAfter) {
+                    safeFlushPendingEvents()
                     excludeTrackFromWave(track, recommendationId)
-                    advanceAfterWaveDislike()
+                    rebuildWaveTail(advanceAfterLoad = true)
+                } else if (requestedReaction != 0) {
+                    safeFlushPendingEvents()
                 }
                 if (_uiState.value.isLoggedIn) {
                     loadFavorites(restart = true)
@@ -1636,7 +2233,7 @@ class AppViewModel(
                         it.copy(
                             snackbarMessage = errorMessageFor(
                                 error,
-                                "Не удалось сохранить реакцию.",
+                                currentStrings().messages.reactionSaveFailed,
                             ),
                         )
                     }
@@ -1647,6 +2244,23 @@ class AppViewModel(
         }
         reactionJobs[trackId] = job
         job.start()
+    }
+
+    private suspend fun skipCurrentTrackWithoutReturning(track: Track) {
+        val playback = audioPlayerController.state.value
+        if (playback.currentTrack?.playbackKey != track.playbackKey) return
+        val queue = playback.queueItems
+        val index = playback.currentIndex
+        if (index !in queue.indices) return
+        if (index >= queue.lastIndex || queue.size <= 1) {
+            audioPlayerController.next()
+            return
+        }
+        val remaining = queue.filterIndexed { itemIndex, _ -> itemIndex != index }
+        audioPlayerController.replaceQueue(
+            items = remaining,
+            startIndex = index.coerceAtMost(remaining.lastIndex),
+        )
     }
 
     private fun excludeTrackFromWave(track: Track, recommendationId: String?) {
@@ -1674,23 +2288,13 @@ class AppViewModel(
         }
     }
 
-    private suspend fun advanceAfterWaveDislike() {
-        if (!_uiState.value.wave.isActive) return
-        if (audioPlayerController.state.value.hasNext) {
-            audioPlayerController.next()
-            return
-        }
-        waveContinuationBlocked = false
-        val added = if (waveLoadJob?.isActive == true) {
-            waveLoadJob?.join()
-            audioPlayerController.state.value.hasNext
-        } else {
-            loadWaveBatch(auto = false, advanceIfEnded = false)
-        }
-        if ((added || audioPlayerController.state.value.hasNext) &&
-            audioPlayerController.state.value.hasNext
-        ) {
-            audioPlayerController.next()
+    private suspend fun safeRecordDislike(track: Track) {
+        try {
+            musicRepository.recordDislike(track)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Throwable) {
+            // Local protection is best-effort; the backend reaction remains authoritative.
         }
     }
 
@@ -1740,7 +2344,7 @@ class AppViewModel(
                                 hasLoaded = true,
                                 error = errorMessageFor(
                                     error,
-                                    "Не удалось загрузить плейлисты.",
+                                    currentStrings().messages.playlistsLoadFailed,
                                 ),
                             ),
                         )
@@ -1799,9 +2403,11 @@ class AppViewModel(
     }
 
     fun submitCreatePlaylist() {
-        val playlistState = _uiState.value.playlists
+        val state = _uiState.value
+        val playlistState = state.playlists
+        val strings = stringsFor(state.language)
         if (playlistState.isCreating) return
-        val validationError = validatePlaylistTitle(playlistState.createTitle)
+        val validationError = validatePlaylistTitle(playlistState.createTitle, strings)
         if (validationError != null) {
             _uiState.update {
                 it.copy(
@@ -1837,7 +2443,7 @@ class AppViewModel(
                             isCreating = false,
                             createError = null,
                         ),
-                        snackbarMessage = "Плейлист создан",
+                        snackbarMessage = currentStrings().messages.playlistCreated,
                     )
                 }
             } catch (error: CancellationException) {
@@ -1852,7 +2458,7 @@ class AppViewModel(
                                 isCreating = false,
                                 createError = errorMessageFor(
                                     error,
-                                    "Не удалось создать плейлист.",
+                                    currentStrings().messages.playlistCreateFailed,
                                 ),
                             ),
                         )
@@ -1924,7 +2530,7 @@ class AppViewModel(
                                     isDetailLoading = false,
                                     detailError = errorMessageFor(
                                         error,
-                                        "Не удалось загрузить плейлист.",
+                                        currentStrings().messages.playlistDetailLoadFailed,
                                     ),
                                 ),
                             )
@@ -1957,16 +2563,44 @@ class AppViewModel(
     fun playSelectedPlaylist() {
         val playlist = _uiState.value.playlists.selectedPlaylist
         if (playlist == null) {
-            _uiState.update { it.copy(snackbarMessage = "Плейлист ещё не загружен.") }
+            _uiState.update {
+                it.copy(snackbarMessage = currentStrings().messages.playlistNotLoaded)
+            }
             return
         }
         playPlaylist(playlist)
     }
 
+    fun playSelectedPlaylistShuffled() {
+        val playlist = _uiState.value.playlists.selectedPlaylist
+        if (playlist == null) {
+            _uiState.update {
+                it.copy(snackbarMessage = currentStrings().messages.playlistNotLoaded)
+            }
+            return
+        }
+        val queue = playlist.tracks
+            .sortedBy { it.position }
+            .distinctBy { it.track.playbackKey }
+            .map { QueueItem(it.track, recommendationId = null) }
+        if (queue.isEmpty()) {
+            _uiState.update {
+                it.copy(snackbarMessage = currentStrings().messages.playlistEmpty)
+            }
+            return
+        }
+        startShuffledQueue(
+            items = queue,
+            failureMessage = currentStrings().messages.playlistPlayFailed,
+        )
+    }
+
     fun playPlaylist(playlist: Playlist) {
         val orderedTracks = playlist.tracks.sortedBy { it.position }
         if (orderedTracks.isEmpty()) {
-            _uiState.update { it.copy(snackbarMessage = "В плейлисте пока нет треков.") }
+            _uiState.update {
+                it.copy(snackbarMessage = currentStrings().messages.playlistEmpty)
+            }
             return
         }
         val queue = orderedTracks.map { QueueItem(it.track, recommendationId = null) }
@@ -1984,7 +2618,7 @@ class AppViewModel(
                         it.copy(
                             snackbarMessage = errorMessageFor(
                                 error,
-                                "Не удалось включить плейлист.",
+                                currentStrings().messages.playlistPlayFailed,
                             ),
                         )
                     }
@@ -2031,7 +2665,7 @@ class AppViewModel(
                                 isLoading = false,
                                 error = errorMessageFor(
                                     error,
-                                    "Не удалось загрузить плейлисты.",
+                                    currentStrings().messages.playlistsLoadFailed,
                                 ),
                             ),
                         )
@@ -2068,7 +2702,9 @@ class AppViewModel(
                     sourceTrack
                 }
                 val trackId = canonicalTrack.id?.takeIf(String::isNotBlank)
-                    ?: throw IllegalStateException("Не удалось получить идентификатор трека.")
+                    ?: throw IllegalStateException(
+                        currentStrings().messages.trackIdMissing,
+                    )
                 musicRepository.addTrackToPlaylist(playlist.id, trackId)
                 _uiState.update { current ->
                     val updatedItems = current.playlists.items.map { item ->
@@ -2093,7 +2729,9 @@ class AppViewModel(
                             },
                         ),
                         addToPlaylist = AddToPlaylistUiState(),
-                        snackbarMessage = "Трек добавлен в плейлист «${playlist.title}»",
+                        snackbarMessage = currentStrings().messages.playlistTrackAdded(
+                            playlist.title,
+                        ),
                     )
                 }
             } catch (error: CancellationException) {
@@ -2104,7 +2742,7 @@ class AppViewModel(
                 } else {
                     val message = errorMessageFor(
                         error,
-                        "Не удалось добавить трек в плейлист.",
+                        currentStrings().messages.playlistAddFailed,
                     )
                     _uiState.update { current ->
                         if (!current.addToPlaylist.isOpen) {
@@ -2130,10 +2768,11 @@ class AppViewModel(
         val track = playback.currentTrack
         val trackId = track?.id?.takeIf(String::isNotBlank)
         if (trackId == null) {
+            val strings = currentStrings()
             val message = if (track == null) {
-                "Сейчас ничего не воспроизводится."
+                strings.messages.nothingPlaying
             } else {
-                "Текст песни станет доступен после синхронизации трека."
+                strings.messages.lyricsSyncRequired
             }
             _uiState.update {
                 it.copy(
@@ -2224,7 +2863,7 @@ class AppViewModel(
                                 isLoading = false,
                                 error = errorMessageFor(
                                     error,
-                                    "Не удалось загрузить текст песни.",
+                                    currentStrings().messages.lyricsLoadFailed,
                                 ),
                             ),
                         )
@@ -2250,6 +2889,7 @@ class AppViewModel(
 
     override fun onCleared() {
         PlaybackNavigationDispatcher.registerToggleLike(null)
+        PlaybackNavigationDispatcher.registerDislikeAndSkip(null)
         super.onCleared()
     }
 
@@ -2258,7 +2898,8 @@ class AppViewModel(
         private const val ADMIN_INVITES_PAGE_SIZE = 20
         private const val WAVE_BATCH_SIZE = 20
         private const val WAVE_PREFETCH_THRESHOLD = 3
-        private const val COLD_START_MESSAGE =
-            "Включён холодный старт: волна подстраивается под ваши вкусы."
+        private const val MIN_WAVE_BATCH_VALID_ITEMS = 5
+        private const val MAX_WAVE_LOW_YIELD_RETRIES = 3
+        private const val WAVE_RETRY_DELAY_MS = 1_500L
     }
 }

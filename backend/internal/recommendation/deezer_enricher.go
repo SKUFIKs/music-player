@@ -3,6 +3,7 @@ package recommendation
 import (
 	"context"
 	"log/slog"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -13,9 +14,9 @@ import (
 )
 
 const (
-	maxDeezerTopArtists        = 3
-	maxDeezerRelatedArtists    = 3
-	maxDeezerTracksPerArtist   = 3
+	maxDeezerTopArtists        = 8
+	maxDeezerRelatedArtists    = 5
+	maxDeezerTracksPerArtist   = 5
 	deezerEnrichmentDefaultTTL = domain.DefaultRecoCacheTTLDays * 24 * time.Hour
 )
 
@@ -79,9 +80,9 @@ func (e *DeezerEnricher) SetCacheTTL(ttl time.Duration) {
 	}
 }
 
-// Enrich fetches related artists and their top tracks for up to three top
-// artists. Any external/cache error is swallowed after logging a safe stage
-// marker.
+// Enrich fetches related artists and their top tracks for up to eight seed
+// artists (top/favorite/recent). Any external/cache error is swallowed after
+// logging a safe stage marker.
 func (e *DeezerEnricher) Enrich(ctx context.Context, data Dataset) error {
 	if e == nil || e.client == nil || e.store == nil {
 		return nil
@@ -98,16 +99,12 @@ func (e *DeezerEnricher) Enrich(ctx context.Context, data Dataset) error {
 	freshAfter := now.Add(-ttl)
 
 	profile := BuildTasteProfile(data)
-	topArtists := TopArtists(profile, maxDeezerTopArtists)
-	if len(topArtists) == 0 {
-		return nil
-	}
-	anchors := selectAnchorTracks(data, profile)
-	if len(anchors) == 0 {
+	anchors, orderedArtists := selectEnrichmentArtists(data, profile)
+	if len(orderedArtists) == 0 {
 		return nil
 	}
 
-	for _, artistKey := range topArtists {
+	for _, artistKey := range orderedArtists {
 		if ctx.Err() != nil {
 			return nil
 		}
@@ -154,6 +151,15 @@ func (e *DeezerEnricher) Enrich(ctx context.Context, data Dataset) error {
 			}
 			seenRel[row.TargetArtistNorm] = struct{}{}
 			cached = append(cached, row)
+		}
+		if len(cached) > maxDeezerRelatedArtists {
+			sort.SliceStable(cached, func(i, j int) bool {
+				if cached[i].MatchScore != cached[j].MatchScore {
+					return cached[i].MatchScore > cached[j].MatchScore
+				}
+				return cached[i].TargetArtistNorm < cached[j].TargetArtistNorm
+			})
+			cached = cached[:maxDeezerRelatedArtists]
 		}
 
 		toSave := make([]domain.ArtistRelation, 0)
@@ -229,7 +235,11 @@ func (e *DeezerEnricher) Enrich(ctx context.Context, data Dataset) error {
 				e.logStageFailure("artist_top")
 				continue
 			}
+			tracksAdded := 0
 			for _, track := range tracks {
+				if tracksAdded >= maxDeezerTracksPerArtist {
+					break
+				}
 				artistName := strings.TrimSpace(track.ArtistName)
 				if artistName == "" {
 					artistName = strings.TrimSpace(relation.TargetArtist)
@@ -253,6 +263,7 @@ func (e *DeezerEnricher) Enrich(ctx context.Context, data Dataset) error {
 					TargetDurationSec: track.DurationSec,
 					TargetCoverURL:    track.CoverURL,
 				})
+				tracksAdded++
 			}
 		}
 		if len(edges) == 0 {
@@ -285,6 +296,49 @@ func (e *DeezerEnricher) logStageFailure(stage string) {
 	}
 }
 
+func selectEnrichmentArtists(
+	data Dataset,
+	profile TasteProfile,
+) (map[string]uuid.UUID, []string) {
+	anchors := selectAnchorTracks(data, profile)
+	if len(anchors) == 0 {
+		return anchors, nil
+	}
+	ordered := make([]string, 0, maxDeezerTopArtists)
+	seen := make(map[string]struct{}, maxDeezerTopArtists)
+	appendArtist := func(artistKey string) {
+		if len(ordered) >= maxDeezerTopArtists {
+			return
+		}
+		if artistKey == "" {
+			return
+		}
+		if _, ok := anchors[artistKey]; !ok {
+			return
+		}
+		if _, exists := seen[artistKey]; exists {
+			return
+		}
+		seen[artistKey] = struct{}{}
+		ordered = append(ordered, artistKey)
+	}
+	for _, artistKey := range TopArtists(profile, maxDeezerTopArtists) {
+		appendArtist(artistKey)
+	}
+	remaining := make([]string, 0, len(anchors))
+	for artistKey := range anchors {
+		if _, exists := seen[artistKey]; exists {
+			continue
+		}
+		remaining = append(remaining, artistKey)
+	}
+	sort.Strings(remaining)
+	for _, artistKey := range remaining {
+		appendArtist(artistKey)
+	}
+	return anchors, ordered
+}
+
 func selectAnchorTracks(data Dataset, profile TasteProfile) map[string]uuid.UUID {
 	anchors := make(map[string]uuid.UUID)
 	bestScore := make(map[string]float64)
@@ -292,7 +346,29 @@ func selectAnchorTracks(data Dataset, profile TasteProfile) map[string]uuid.UUID
 	for _, track := range data.Tracks {
 		tracksByID[track.ID] = track
 	}
+	candidates := make(map[uuid.UUID]float64)
 	for trackID := range profile.FavoriteTrackIDs {
+		candidates[trackID] += 2
+	}
+	for trackID := range profile.LikedTrackIDs {
+		candidates[trackID] += 1
+	}
+	for trackID := range profile.RecentPlayedTrackIDs {
+		candidates[trackID] += 0.5
+	}
+	for _, event := range data.Events {
+		if event.UserID != data.UserID {
+			continue
+		}
+		switch domain.NormalizeEventType(event.EventType) {
+		case domain.EventLike,
+			domain.EventAddToPlaylist,
+			domain.EventPlayComplete,
+			domain.EventRepeat:
+			candidates[event.TrackID] += 0.25
+		}
+	}
+	for trackID := range candidates {
 		track, ok := tracksByID[trackID]
 		if !ok {
 			continue
@@ -305,6 +381,7 @@ func selectAnchorTracks(data Dataset, profile TasteProfile) map[string]uuid.UUID
 		if score <= 0 {
 			score = 0.1
 		}
+		score += candidates[trackID]
 		existingID, exists := anchors[artistKey]
 		if !exists || score > bestScore[artistKey] ||
 			(score == bestScore[artistKey] && trackID.String() < existingID.String()) {

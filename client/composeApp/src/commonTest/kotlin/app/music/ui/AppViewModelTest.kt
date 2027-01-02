@@ -7,6 +7,8 @@ import app.music.domain.AdminPeriod
 import app.music.domain.AdminRepository
 import app.music.domain.AdminSummary
 import app.music.domain.ApiException
+import app.music.domain.AppLanguage
+import app.music.domain.AppThemeMode
 import app.music.domain.AudioPlayerController
 import app.music.domain.AuthRepository
 import app.music.domain.AuthenticationExpiredException
@@ -49,8 +51,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlin.random.Random
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -62,11 +66,13 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AppViewModelTest {
+    private lateinit var testScheduler: TestCoroutineScheduler
 
     @BeforeTest
     fun setUp() {
         PlaybackNavigationDispatcher.resetForTests()
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        testScheduler = TestCoroutineScheduler()
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
     }
 
     @AfterTest
@@ -699,14 +705,55 @@ class AppViewModelTest {
             listOf("rec-3", "rec-4", "rec-5", "rec-6", "rec-7"),
             vm.uiState.value.wave.upcoming.map { it.recommendationId },
         )
+        assertTrue(harness.player.replaceQueueCalls.isEmpty())
 
         harness.player.state.value = harness.player.state.value.copy(positionMs = 750L)
         assertEquals(2, harness.music.waveCalls)
     }
 
     @Test
+    fun waveReusesServerSessionIdAcrossBatches() {
+        val items = (1..5).map { index ->
+            rec("rec-$index", track("ws$index", "Wave Session $index"))
+        }
+        val harness = Harness(loggedIn = true)
+        harness.music.waveResults += Result.success(
+            RecommendationWave(
+                "batch-1",
+                coldStart = false,
+                items = items,
+                sessionId = "server-session-1",
+            ),
+        )
+        harness.music.waveResults += Result.success(
+            RecommendationWave(
+                "batch-2",
+                coldStart = false,
+                items = listOf(rec("rec-10", track("ws10", "Wave Session 10"))),
+                sessionId = "server-session-1",
+            ),
+        )
+        val vm = harness.viewModel
+        vm.onWavePrimaryClick()
+
+        assertEquals("server-session-1", vm.uiState.value.wave.sessionId)
+        assertEquals(1, harness.music.waveSessionCalls.size)
+        assertTrue(!harness.music.waveSessionCalls.single().isNullOrBlank())
+
+        val playback = harness.player.state.value
+        harness.player.state.value = playback.copy(
+            currentIndex = 1,
+            currentTrack = items[1].track,
+            currentRecommendationId = "rec-2",
+        )
+
+        assertEquals(2, harness.music.waveSessionCalls.size)
+        assertEquals("server-session-1", harness.music.waveSessionCalls[1])
+    }
+
+    @Test
     fun waveAutoLoadStopsAfterEmptyOrDuplicateBatch() {
-        val items = (1..4).map { index ->
+        val items = (1..5).map { index ->
             rec("rec-$index", track("w$index", "Wave $index"))
         }
         val harness = Harness(loggedIn = true)
@@ -757,9 +804,15 @@ class AppViewModelTest {
     fun waveDislikePassesRecommendationIdAndAdvancesImmediately() {
         val first = rec("rec-1", track("w1", "Wave One"))
         val second = rec("rec-2", track("w2", "Wave Two"))
+        val freshItems = (10..14).map { index ->
+            rec("rec-$index", track("w$index", "Fresh Wave $index"))
+        }
         val harness = Harness(loggedIn = true)
         harness.music.waveResults += Result.success(
             RecommendationWave("batch-1", coldStart = false, items = listOf(first, second)),
+        )
+        harness.music.waveResults += Result.success(
+            RecommendationWave("batch-2", coldStart = false, items = freshItems),
         )
         val vm = harness.viewModel
         vm.onWavePrimaryClick()
@@ -769,10 +822,20 @@ class AppViewModelTest {
         assertEquals(listOf(reaction("w1", -1, "rec-1")), harness.music.reactionCalls)
         assertEquals(1, harness.player.nextCalls)
         assertEquals(0, harness.music.enqueuedEventsCount)
-        assertEquals(second.track, vm.uiState.value.playback.currentTrack)
-        assertEquals("rec-2", vm.uiState.value.playback.currentRecommendationId)
+        assertEquals(freshItems.first().track, vm.uiState.value.playback.currentTrack)
+        assertEquals("rec-10", vm.uiState.value.playback.currentRecommendationId)
         assertEquals(-1, vm.uiState.value.reactions["w1"])
         assertTrue(vm.uiState.value.wave.items.none { it.track.playbackKey == first.track.playbackKey })
+        assertTrue(vm.uiState.value.wave.items.none { it.track.playbackKey == second.track.playbackKey })
+        assertTrue(harness.music.dislikedTracks.any { it.playbackKey == first.track.playbackKey })
+        assertTrue(
+            harness.music.operationLog.lastIndexOf("flush") <
+                harness.music.operationLog.lastIndexOf("wave"),
+        )
+        assertEquals(
+            listOf(QueueItem(first.track, "rec-1")),
+            harness.player.replaceQueueCalls.single(),
+        )
     }
 
     @Test
@@ -819,6 +882,195 @@ class AppViewModelTest {
         assertEquals(1, harness.player.nextCalls)
         assertEquals(next.track, vm.uiState.value.playback.currentTrack)
         assertEquals("rec-2", vm.uiState.value.playback.currentRecommendationId)
+    }
+
+    @Test
+    fun waveLowYieldRetriesAtMostThreeTimesWithDelay() {
+        val first = rec("rec-1", track("w1", "Wave One"))
+        val harness = Harness(loggedIn = true)
+        harness.music.waveResults += Result.success(
+            RecommendationWave("batch-1", coldStart = false, items = listOf(first)),
+        )
+        repeat(3) {
+            harness.music.waveResults += Result.success(
+                RecommendationWave("empty-$it", coldStart = false, items = emptyList()),
+            )
+        }
+        val vm = harness.viewModel
+
+        vm.onWavePrimaryClick()
+        assertEquals(1, harness.music.waveCalls)
+        assertEquals(1, harness.music.flushCalls)
+        assertEquals(first.track, vm.uiState.value.playback.currentTrack)
+
+        repeat(3) {
+            testScheduler.advanceTimeBy(1_500L)
+            testScheduler.runCurrent()
+        }
+        assertEquals(4, harness.music.waveCalls)
+        assertEquals(4, harness.music.flushCalls)
+        assertEquals(4_500L, testScheduler.currentTime)
+
+        testScheduler.advanceTimeBy(5_000L)
+        testScheduler.runCurrent()
+        assertEquals(4, harness.music.waveCalls)
+        assertTrue(vm.uiState.value.wave.isActive)
+        assertEquals("Новых рекомендаций пока нет.", vm.uiState.value.wave.message)
+    }
+
+    @Test
+    fun waveFiltersBlockedTracksBeforeAddingThemToQueue() {
+        val items = (1..6).map { index ->
+            rec("rec-$index", track("w$index", "Wave $index"))
+        }
+        val blocked = items[2]
+        val harness = Harness(loggedIn = true)
+        harness.music.blockedPredicate = { track ->
+            track.playbackKey == blocked.track.playbackKey
+        }
+        harness.music.waveResults += Result.success(
+            RecommendationWave("batch-1", coldStart = false, items = items),
+        )
+        val vm = harness.viewModel
+
+        vm.onWavePrimaryClick()
+
+        assertEquals(1, harness.music.waveCalls)
+        assertTrue(harness.music.blockedChecks.any {
+            it.playbackKey == blocked.track.playbackKey
+        })
+        assertEquals(
+            items.filterNot { it.recommendationId == blocked.recommendationId }
+                .map { QueueItem(it.track, it.recommendationId) },
+            harness.player.playedQueue,
+        )
+        assertTrue(vm.uiState.value.wave.items.none {
+            it.recommendationId == blocked.recommendationId
+        })
+    }
+
+    @Test
+    fun waveFlushesBeforeEveryRequestAndFlushFailureIsNonFatal() {
+        val firstBatch = (1..5).map { index ->
+            rec("rec-$index", track("w$index", "Wave $index"))
+        }
+        val secondBatch = (6..10).map { index ->
+            rec("rec-$index", track("w$index", "Wave $index"))
+        }
+        val harness = Harness(loggedIn = true)
+        harness.music.flushError = IllegalStateException("events unavailable")
+        harness.music.waveResults += Result.success(
+            RecommendationWave("batch-1", coldStart = false, items = firstBatch),
+        )
+        harness.music.waveResults += Result.success(
+            RecommendationWave("batch-2", coldStart = false, items = secondBatch),
+        )
+        val vm = harness.viewModel
+
+        vm.onWavePrimaryClick()
+
+        assertEquals(1, harness.music.waveCalls)
+        assertEquals(1, harness.music.flushCalls)
+        assertEquals(listOf("flush", "wave"), harness.music.operationLog)
+        assertNull(vm.uiState.value.wave.error)
+
+        val playback = harness.player.state.value
+        harness.player.state.value = playback.copy(
+            currentIndex = 1,
+            currentTrack = firstBatch[1].track,
+            currentRecommendationId = "rec-2",
+        )
+
+        assertEquals(2, harness.music.waveCalls)
+        assertEquals(2, harness.music.flushCalls)
+        assertEquals(
+            listOf("flush", "wave", "flush", "wave"),
+            harness.music.operationLog,
+        )
+        assertEquals(10, vm.uiState.value.playback.queueItems.size)
+    }
+
+    @Test
+    fun twoConsecutiveSkipsRebuildTailFlushAndFetchFreshBatch() {
+        val items = (1..8).map { index ->
+            rec("rec-$index", track("w$index", "Wave $index"))
+        }
+        val freshItems = (20..24).map { index ->
+            rec("rec-$index", track("f$index", "Fresh $index"))
+        }
+        val harness = Harness(loggedIn = true)
+        harness.music.waveResults += Result.success(
+            RecommendationWave("batch-1", coldStart = false, items = items),
+        )
+        harness.music.waveResults += Result.success(
+            RecommendationWave("batch-2", coldStart = false, items = freshItems),
+        )
+        val vm = harness.viewModel
+        vm.onWavePrimaryClick()
+        assertEquals(1, harness.music.waveCalls)
+
+        val firstSkip = harness.player.state.value.copy(
+            currentIndex = 1,
+            currentTrack = items[1].track,
+            currentRecommendationId = "rec-2",
+            positionMs = 1_000L,
+        )
+        harness.player.state.value = firstSkip
+        assertEquals(1, harness.music.waveCalls)
+        assertTrue(harness.player.replaceQueueCalls.isEmpty())
+
+        harness.player.state.value = firstSkip.copy(
+            currentIndex = 2,
+            currentTrack = items[2].track,
+            currentRecommendationId = "rec-3",
+            positionMs = 0L,
+        )
+
+        assertEquals(2, harness.music.waveCalls)
+        assertEquals(2, harness.music.flushCalls)
+        assertEquals(
+            listOf(QueueItem(items[2].track, "rec-3")),
+            harness.player.replaceQueueCalls.single(),
+        )
+        assertEquals(items[2].track, vm.uiState.value.playback.currentTrack)
+        assertEquals("rec-3", vm.uiState.value.playback.currentRecommendationId)
+        assertEquals(
+            listOf(items[2].recommendationId) + freshItems.map { it.recommendationId },
+            vm.uiState.value.playback.queueItems.map { it.recommendationId },
+        )
+        assertEquals(
+            freshItems.map { it.recommendationId },
+            vm.uiState.value.wave.upcoming.map { it.recommendationId },
+        )
+        assertTrue(vm.uiState.value.wave.items.none { it.recommendationId == "rec-4" })
+    }
+
+    @Test
+    fun unsyncedWaveDislikeStoresLocalBlacklistAndRebuildsTail() {
+        val first = rec("rec-1", track(id = null, title = "Metadata Only"))
+        val freshItems = (30..34).map { index ->
+            rec("rec-$index", track("f$index", "Fresh $index"))
+        }
+        val harness = Harness(loggedIn = true)
+        harness.music.waveResults += Result.success(
+            RecommendationWave("batch-1", coldStart = false, items = listOf(first)),
+        )
+        harness.music.waveResults += Result.success(
+            RecommendationWave("batch-2", coldStart = false, items = freshItems),
+        )
+        val vm = harness.viewModel
+        vm.onWavePrimaryClick()
+
+        vm.onDislike(first.track)
+
+        assertTrue(harness.music.reactionCalls.isEmpty())
+        assertEquals(
+            listOf(first.track.playbackKey),
+            harness.music.dislikedTracks.map { it.playbackKey },
+        )
+        assertEquals(freshItems.first().track, vm.uiState.value.playback.currentTrack)
+        assertEquals(1, harness.player.nextCalls)
+        assertEquals(2, harness.music.waveCalls)
     }
 
     @Test
@@ -1821,6 +2073,142 @@ class AppViewModelTest {
         assertEquals(AppDestination.WAVE, vm.uiState.value.destination)
     }
 
+    @Test
+    fun favoritesShuffleStartsRandomizedQueueAndClearsWave() {
+        val tracks = (1..6).map { index ->
+            track(id = "fav-$index", title = "Favorite $index")
+        }
+        val harness = Harness(
+            loggedIn = true,
+            likedPageResult = Result.success(LibraryPage(tracks, total = tracks.size)),
+            random = Random(11),
+        )
+        val vm = harness.viewModel
+
+        vm.playFavoritesShuffled()
+
+        val queue = requireNotNull(harness.player.playedQueue)
+        assertEquals(
+            tracks.map { it.playbackKey }.toSet(),
+            queue.map { it.track.playbackKey }.toSet(),
+        )
+        assertEquals(tracks.size, queue.size)
+        assertTrue(queue.map { it.track } != tracks)
+        assertEquals(queue.first().track, vm.uiState.value.playback.currentTrack)
+        assertFalse(vm.uiState.value.wave.isActive)
+    }
+
+    @Test
+    fun playlistShuffleStartsRandomizedQueue() {
+        val tracks = (1..6).map { index ->
+            track(id = "pl-track-$index", title = "Playlist $index")
+        }
+        val ordered = tracks.mapIndexed { index, item ->
+            PlaylistTrack(track = item, position = index)
+        }
+        val harness = Harness(
+            loggedIn = true,
+            random = Random(23),
+        )
+        harness.music.playlistsResult = Result.success(
+            listOf(playlist("pl-shuffle", "Shuffle mix", trackCount = tracks.size)),
+        )
+        harness.music.playlistDetailResults["pl-shuffle"] = Result.success(
+            Playlist(
+                id = "pl-shuffle",
+                ownerId = "u1",
+                ownerUsername = "alex",
+                title = "Shuffle mix",
+                trackCount = tracks.size,
+                tracks = ordered,
+            ),
+        )
+        val vm = harness.viewModel
+        vm.openPlaylist("pl-shuffle")
+
+        vm.playSelectedPlaylistShuffled()
+
+        val queue = requireNotNull(harness.player.playedQueue)
+        assertEquals(
+            tracks.map { it.playbackKey }.toSet(),
+            queue.map { it.track.playbackKey }.toSet(),
+        )
+        assertTrue(queue.map { it.track } != tracks)
+        assertEquals(0, harness.player.playedQueueStartIndex)
+    }
+
+    @Test
+    fun notificationDislikeForcesReactionRemovesTrackAndSkips() {
+        val first = track("notify-1", "First")
+        val second = track("notify-2", "Second")
+        val third = track("notify-3", "Third")
+        val queue = listOf(first, second, third)
+        val harness = Harness(loggedIn = true)
+        val vm = harness.viewModel
+        harness.player.state.value = PlaybackState(
+            currentTrack = first,
+            queue = queue,
+            queueItems = queue.map { QueueItem(it) },
+            currentIndex = 0,
+            status = PlaybackStatus.PLAYING,
+        )
+
+        assertTrue(PlaybackNavigationDispatcher.requestDislikeAndSkip())
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(listOf(reaction("notify-1", -1, null)), harness.music.reactionCalls)
+        assertEquals(second, harness.player.state.value.currentTrack)
+        assertEquals(listOf(second, third), harness.player.state.value.queueItems.map { it.track })
+        assertEquals(-1, vm.uiState.value.reactionFor("notify-1"))
+    }
+
+    @Test
+    fun languageAndThemeSelectionPersistAndAffectGeneratedMessages() {
+        val harness = Harness(loggedIn = false)
+        val vm = harness.viewModel
+
+        vm.selectLanguage(AppLanguage.ENGLISH)
+        vm.selectThemeMode(AppThemeMode.DARK)
+
+        assertEquals(AppLanguage.ENGLISH, vm.uiState.value.language)
+        assertEquals(AppThemeMode.DARK, vm.uiState.value.themeMode)
+        assertEquals(AppLanguage.ENGLISH, harness.settings.storedLanguage)
+        assertEquals(AppThemeMode.DARK, harness.settings.storedThemeMode)
+
+        vm.submitAuth()
+        assertEquals("Enter your username", vm.uiState.value.authForm.error)
+    }
+
+    @Test
+    fun blockTrackRemovesOnlySelectedTrackAndSkipsToNext() {
+        val blocked = track("block-1", "Blocked Song").copy(artist = "Same Artist")
+        val next = track("block-2", "Next Song").copy(artist = "Same Artist")
+        val third = track("block-3", "Third Song").copy(artist = "Same Artist")
+        val queue = listOf(blocked, next, third)
+        val harness = Harness(loggedIn = true)
+        val vm = harness.viewModel
+        harness.player.state.value = PlaybackState(
+            currentTrack = blocked,
+            queue = queue,
+            queueItems = queue.map { QueueItem(it) },
+            currentIndex = 0,
+            status = PlaybackStatus.PLAYING,
+        )
+
+        vm.onBanTrack(blocked)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(listOf(blocked), harness.music.dislikedTracks)
+        assertEquals(listOf(reaction("block-1", -1, null)), harness.music.reactionCalls)
+        assertEquals(next, harness.player.state.value.currentTrack)
+        assertEquals(
+            listOf(next, third),
+            harness.player.state.value.queueItems.map { it.track },
+        )
+        assertEquals(-1, vm.uiState.value.reactionFor("block-1"))
+        assertEquals("Трек заблокирован.", vm.uiState.value.snackbarMessage)
+    }
+
     private fun reaction(
         trackId: String,
         value: Int,
@@ -1865,13 +2253,16 @@ class AppViewModelTest {
         setReactionResult: Result<Unit> = Result.success(Unit),
         val downloads: FakeTrackDownloadManager = FakeTrackDownloadManager(),
         val admin: FakeAdminRepository = FakeAdminRepository(),
+        language: AppLanguage = AppLanguage.RUSSIAN,
+        themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+        random: Random = Random.Default,
     ) {
         val auth = FakeAuthRepository(loggedIn).apply {
             this.currentUserResult = currentUserResult
             this.loginResult = loginResult
             this.registerResult = registerResult
         }
-        val settings = FakeSettingsRepository(settingsUrl, proxy)
+        val settings = FakeSettingsRepository(settingsUrl, proxy, language, themeMode)
         val music = FakeMusicRepository().apply {
             this.likedPageResult = likedPageResult
             this.cachedPageResult = cachedPageResult
@@ -1879,7 +2270,16 @@ class AppViewModelTest {
         }
         val extractor = FakeAudioSourceProvider()
         val player = FakeAudioPlayerController()
-        val viewModel = AppViewModel(auth, settings, music, extractor, player, downloads, admin)
+        val viewModel = AppViewModel(
+            authRepository = auth,
+            settingsRepository = settings,
+            musicRepository = music,
+            audioSourceProvider = extractor,
+            audioPlayerController = player,
+            trackDownloadManager = downloads,
+            adminRepository = admin,
+            random = random,
+        )
     }
 
     private class FakeAdminRepository : AdminRepository {
@@ -1928,6 +2328,8 @@ class AppViewModelTest {
     private class FakeSettingsRepository(
         var url: String,
         var proxy: ProxyConfig,
+        var storedLanguage: AppLanguage = AppLanguage.RUSSIAN,
+        var storedThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     ) : SettingsRepository {
         override fun serverUrl(): String = url
         override fun setServerUrl(url: String) {
@@ -1937,6 +2339,16 @@ class AppViewModelTest {
         override fun proxyConfig(): ProxyConfig = proxy
         override fun setProxyConfig(config: ProxyConfig) {
             proxy = config
+        }
+
+        override fun language(): AppLanguage = storedLanguage
+        override fun setLanguage(language: AppLanguage) {
+            storedLanguage = language
+        }
+
+        override fun themeMode(): AppThemeMode = storedThemeMode
+        override fun setThemeMode(mode: AppThemeMode) {
+            storedThemeMode = mode
         }
     }
 
@@ -2016,17 +2428,24 @@ class AppViewModelTest {
         var playlistDetailResults = mutableMapOf<String, Result<Playlist>>()
         var addTrackResult: Result<Unit> = Result.success(Unit)
         var lyricsResults = mutableMapOf<String, Result<Lyrics>>()
+        var blockedPredicate: (Track) -> Boolean = { false }
+        var flushError: Throwable? = null
+        var flushCalls = 0
 
         var likedCalls = 0
         var cachedCalls = 0
         var resolveCalls = 0
         var waveCalls = 0
+        val waveSessionCalls = mutableListOf<String?>()
         var playlistsCalls = 0
         val detailCalls = mutableListOf<String>()
         val createCalls = mutableListOf<Pair<String, Boolean>>()
         val addTrackCalls = mutableListOf<Pair<String, String>>()
         val lyricsCalls = mutableListOf<String>()
         val reactionCalls = mutableListOf<Triple<String, Int, String?>>()
+        val blockedChecks = mutableListOf<Track>()
+        val dislikedTracks = mutableListOf<Track>()
+        val operationLog = mutableListOf<String>()
         var enqueuedEventsCount = 0
 
         override suspend fun resolveAndSync(track: Track): Track {
@@ -2070,9 +2489,24 @@ class AppViewModelTest {
             enqueuedEventsCount++
         }
 
-        override suspend fun flushPendingEvents(): Int = 0
+        override suspend fun flushPendingEvents(): Int {
+            flushCalls++
+            operationLog += "flush"
+            flushError?.let { throw it }
+            return 0
+        }
+
+        override suspend fun isTrackBlocked(track: Track): Boolean {
+            blockedChecks += track
+            return blockedPredicate(track)
+        }
+
+        override suspend fun recordDislike(track: Track) {
+            dislikedTracks += track
+        }
 
         override suspend fun recommendationWave(limit: Int): RecommendationWave {
+            operationLog += "wave"
             waveCalls++
             val result = if (waveResults.isNotEmpty()) {
                 waveResults.removeAt(0)
@@ -2080,6 +2514,14 @@ class AppViewModelTest {
                 defaultWaveResult
             }
             return result.getOrThrow()
+        }
+
+        override suspend fun recommendationWave(
+            limit: Int,
+            sessionId: String?,
+        ): RecommendationWave {
+            waveSessionCalls += sessionId
+            return recommendationWave(limit)
         }
 
         override suspend fun playlists(): List<Playlist> {
@@ -2173,6 +2615,7 @@ class AppViewModelTest {
         var stopCalls = 0
         var playQueueCalls = 0
         val seeks = mutableListOf<Long>()
+        val replaceQueueCalls = mutableListOf<List<QueueItem>>()
 
         override suspend fun play(track: Track, queue: List<Track>) {
             playError?.let { throw it }
@@ -2218,6 +2661,27 @@ class AppViewModelTest {
                 queueItems = updated,
                 queue = updated.map { it.track },
             )
+        }
+
+        override suspend fun replaceQueue(items: List<QueueItem>, startIndex: Int) {
+            if (items.isEmpty()) return
+            replaceQueueCalls += items
+            val current = state.value
+            val index = startIndex.coerceIn(items.indices)
+            val item = items[index]
+            if (current.currentTrack != null &&
+                current.currentTrack.playbackKey == item.track.playbackKey
+            ) {
+                state.value = current.copy(
+                    queue = items.map { it.track },
+                    queueItems = items,
+                    currentIndex = index,
+                    currentTrack = item.track,
+                    currentRecommendationId = item.recommendationId,
+                )
+            } else {
+                playQueue(items, index)
+            }
         }
 
         override fun togglePlayPause() {

@@ -113,9 +113,10 @@ class DomainModelsTest {
 
     @Test
     fun eventTypesAreValidatedSet() {
-        assertEquals(5, EventTypes.all.size)
+        assertEquals(6, EventTypes.all.size)
         assertTrue(EventTypes.PLAY_COMPLETE in EventTypes.all)
         assertTrue(EventTypes.SKIP in EventTypes.all)
+        assertTrue(EventTypes.SOFT_SKIP in EventTypes.all)
         assertTrue(EventTypes.REPEAT in EventTypes.all)
     }
 

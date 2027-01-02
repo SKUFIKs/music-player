@@ -8,11 +8,12 @@ const val PROVIDER_SOUNDCLOUD = "soundcloud"
 object EventTypes {
     const val PLAY_COMPLETE = "play_complete"
     const val SKIP = "skip"
+    const val SOFT_SKIP = "soft_skip"
     const val REPEAT = "repeat"
     const val LIKE = "like"
     const val DISLIKE = "dislike"
 
-    val all = setOf(PLAY_COMPLETE, SKIP, REPEAT, LIKE, DISLIKE)
+    val all = setOf(PLAY_COMPLETE, SKIP, SOFT_SKIP, REPEAT, LIKE, DISLIKE)
 }
 
 @Serializable
@@ -123,7 +124,26 @@ data class RecommendationWave(
     val batchId: String,
     val coldStart: Boolean,
     val items: List<RecommendationItem> = emptyList(),
+    val sessionId: String? = null,
 )
+
+/** Generates a UUID v4 string for the Stage 4 recommendation session. */
+fun newRecommendationSessionId(): String {
+    val bytes = kotlin.random.Random.nextBytes(16)
+    bytes[6] = ((bytes[6].toInt() and 0x0f) or 0x40).toByte()
+    bytes[8] = ((bytes[8].toInt() and 0x3f) or 0x80).toByte()
+    val hex = "0123456789abcdef"
+    val builder = StringBuilder(36)
+    bytes.forEachIndexed { index, byte ->
+        if (index == 4 || index == 6 || index == 8 || index == 10) {
+            builder.append('-')
+        }
+        val value = byte.toInt() and 0xff
+        builder.append(hex[value ushr 4])
+        builder.append(hex[value and 0x0f])
+    }
+    return builder.toString()
+}
 
 data class RelatedTrack(
     val externalId: String,

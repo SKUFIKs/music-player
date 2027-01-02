@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import app.music.ui.LocalAppStrings
 import androidx.compose.foundation.shape.RoundedCornerShape
 
 @Composable
@@ -100,6 +101,7 @@ fun ErrorPane(
     onRetry: (() -> Unit)? = null,
     retryEnabled: Boolean = true,
 ) {
+    val strings = LocalAppStrings.current
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -125,7 +127,7 @@ fun ErrorPane(
                 onClick = onRetry,
                 enabled = retryEnabled,
             ) {
-                Text("Повторить")
+                Text(strings.common.retry)
             }
         }
     }
@@ -139,6 +141,7 @@ fun InlineNoticeBanner(
     onRetry: (() -> Unit)? = null,
     retryEnabled: Boolean = true,
 ) {
+    val strings = LocalAppStrings.current
     val containerColor = if (isError) {
         MaterialTheme.colorScheme.errorContainer
     } else {
@@ -177,7 +180,7 @@ fun InlineNoticeBanner(
                     enabled = retryEnabled,
                     colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
                 ) {
-                    Text("Повторить")
+                    Text(strings.common.retry)
                 }
             }
         }

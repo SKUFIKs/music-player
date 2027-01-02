@@ -1,5 +1,6 @@
 package app.music.player
 
+import app.music.domain.AppLanguage
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -61,5 +62,33 @@ class PlaybackNavigationDispatcherTest {
 
         PlaybackNavigationDispatcher.registerToggleLike(null)
         assertFalse(PlaybackNavigationDispatcher.requestToggleLike())
+    }
+
+    @Test
+    fun dislikeRequestAndDisplayStateDelegateToRegisteredHandlers() {
+        var dislikes = 0
+        PlaybackNavigationDispatcher.registerDislikeAndSkip {
+            dislikes++
+            true
+        }
+        PlaybackNavigationDispatcher.updateLikeState(
+            liked = false,
+            enabled = true,
+            trackId = "track-1",
+            recommendationId = "reco-1",
+            disliked = true,
+            language = AppLanguage.ENGLISH,
+        )
+
+        assertTrue(PlaybackNavigationDispatcher.requestDislikeAndSkip())
+        assertEquals(1, dislikes)
+        val state = PlaybackNavigationDispatcher.currentLikeState()
+        assertTrue(state.disliked)
+        assertEquals("track-1", state.trackId)
+        assertEquals("reco-1", state.recommendationId)
+        assertEquals(AppLanguage.ENGLISH, state.language)
+
+        PlaybackNavigationDispatcher.registerDislikeAndSkip(null)
+        assertFalse(PlaybackNavigationDispatcher.requestDislikeAndSkip())
     }
 }

@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import app.music.domain.Playlist
 import app.music.ui.AddToPlaylistUiState
 import app.music.ui.AppViewModel
+import app.music.ui.LocalAppStrings
 
 @Composable
 fun AddToPlaylistDialog(
@@ -38,16 +39,18 @@ fun AddToPlaylistDialog(
 ) {
     if (!state.isOpen) return
     val track = state.track ?: return
+    val strings = LocalAppStrings.current
     AlertDialog(
         onDismissRequest = viewModel::dismissAddToPlaylist,
-        title = { Text("Добавить в плейлист") },
+        title = { Text(strings.playlists.addDialogTitle) },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    text = "${track.title.ifBlank { "Без названия" }} — ${track.artist.ifBlank { "Неизвестный исполнитель" }}",
+                    text = "${track.title.ifBlank { strings.common.unnamedTrack }} — " +
+                        track.artist.ifBlank { strings.common.unknownArtist },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -65,7 +68,7 @@ fun AddToPlaylistDialog(
                                 strokeWidth = 2.dp,
                             )
                             Spacer(Modifier.width(10.dp))
-                            Text("Загружаем плейлисты…")
+                            Text(strings.playlists.addDialogLoading)
                         }
                     }
 
@@ -78,7 +81,7 @@ fun AddToPlaylistDialog(
 
                     state.playlists.isEmpty() -> {
                         Text(
-                            text = "Плейлистов пока нет. Создайте плейлист в разделе «Медиатека».",
+                            text = strings.playlists.addDialogEmpty,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -118,7 +121,7 @@ fun AddToPlaylistDialog(
                 onClick = viewModel::dismissAddToPlaylist,
                 enabled = state.addingPlaylistId == null,
             ) {
-                Text("Закрыть")
+                Text(strings.playlists.addDialogClose)
             }
         },
     )
@@ -131,6 +134,7 @@ private fun PlaylistChoiceRow(
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -158,15 +162,15 @@ private fun PlaylistChoiceRow(
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = playlist.title.ifBlank { "Без названия" },
+                    text = playlist.title.ifBlank { strings.common.unnamedTrack },
                     style = MaterialTheme.typography.bodyLarge,
                     maxLines = 2,
                 )
                 Text(
-                    text = buildString {
-                        if (playlist.isCollaborative) append("Совместный · ")
-                        append("${playlist.trackCount.coerceAtLeast(0)} трек(ов)")
-                    },
+                    text = strings.playlists.addDialogMeta(
+                        playlist.isCollaborative,
+                        playlist.trackCount,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

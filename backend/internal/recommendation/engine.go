@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/google/uuid"
 
@@ -33,24 +34,35 @@ type WavePlan struct {
 type candidate struct {
 	key          string
 	trackID      *uuid.UUID
+	artistID     string
 	artist       string
 	title        string
 	durationSec  int
 	coverURL     string
 	sources      []domain.TrackSource
+	genres       []string
+	popularity   float64
+	releaseYear  int
 	bucket       domain.RecoBucket
 	provider     domain.RecoProvider
 	score        float64
+	similarity   float64
 	externalID   string
+	seedIDs      []uuid.UUID
 	edgeMatchSum float64
 }
 
 type catalogIndex struct {
-	tracks         map[uuid.UUID]TrackRecord
-	byNormPair     map[string]TrackRecord
-	ytExternalToID map[string]uuid.UUID
-	dislikedPairs  map[string]struct{}
-	recentPairs    map[string]struct{}
+	tracks              map[uuid.UUID]TrackRecord
+	byNormPair          map[string]TrackRecord
+	ytExternalToID      map[string]uuid.UUID
+	dislikedPairs       map[string]struct{}
+	dislikedSongs       map[string]struct{}
+	dislikedExternalIDs map[string]struct{}
+	recentPairs         map[string]struct{}
+	recentSongs         map[string]struct{}
+	servedTracks        map[uuid.UUID]struct{}
+	servedSongs         map[string]struct{}
 }
 
 // Engine builds recommendation waves from a database snapshot.
@@ -81,7 +93,27 @@ func (e *Engine) Build(
 	cacheTTL time.Duration,
 	chartTracks []ChartTrack,
 ) WavePlan {
-	coldStart := profile.PositiveEventCount < domain.RecoColdStartMinPositive
+	return e.BuildWithSettings(
+		data,
+		profile,
+		limit,
+		cacheTTL,
+		chartTracks,
+		domain.DefaultRecommendationSettings(),
+	)
+}
+
+// BuildWithSettings assembles the wave using runtime recommendation settings.
+func (e *Engine) BuildWithSettings(
+	data Dataset,
+	profile TasteProfile,
+	limit int,
+	cacheTTL time.Duration,
+	chartTracks []ChartTrack,
+	settings domain.RecommendationSettings,
+) WavePlan {
+	settings = effectiveRecoSettings(settings)
+	coldStart := profile.PositiveEventCount < settings.ColdStartMinPositive
 	if limit <= 0 {
 		return WavePlan{ColdStart: coldStart, Items: []PlannedItem{}}
 	}
@@ -101,20 +133,32 @@ func (e *Engine) Build(
 	ci := newCatalogIndex(data, profile)
 	selected := make([]candidate, 0, limit)
 	if coldStart {
-		popular := e.buildPopular(data, profile, ci, now)
-		selected = selectColdStart(popular, profile, limit)
+		popular := e.buildPopularWithSettings(data, profile, ci, now, settings)
+		selected = selectColdStartWithSettings(popular, profile, limit, settings)
 		if len(selected) == 0 && len(chartTracks) > 0 {
 			chart := buildChartCandidates(chartTracks, profile, ci)
-			selected = selectColdStart(chart, profile, limit)
+			selected = selectColdStartWithSettings(chart, profile, limit, settings)
 		}
 	} else {
 		buckets := map[domain.RecoBucket][]candidate{
 			domain.RecoBucketGraphDiscovery: e.buildGraphDiscovery(data, profile, ci, now, freshAfter),
-			domain.RecoBucketFamiliar:       buildFamiliar(data, profile, ci, now),
-			domain.RecoBucketSocial:         buildSocial(data, profile, ci, now),
-			domain.RecoBucketExploration:    buildExploration(data, profile, ci, now, freshAfter),
+			domain.RecoBucketFamiliar: buildFamiliarWithSettings(
+				data,
+				profile,
+				ci,
+				now,
+				settings,
+			),
+			domain.RecoBucketSocial: buildSocialWithSettings(
+				data,
+				profile,
+				ci,
+				now,
+				settings,
+			),
+			domain.RecoBucketExploration: buildExploration(data, profile, ci, now, freshAfter),
 		}
-		selected = selectBucketed(buckets, profile, limit)
+		selected = selectBucketedWithSettings(buckets, profile, limit, settings)
 	}
 
 	items := make([]PlannedItem, 0, len(selected))
@@ -141,11 +185,16 @@ func (e *Engine) Build(
 
 func newCatalogIndex(data Dataset, profile TasteProfile) catalogIndex {
 	ci := catalogIndex{
-		tracks:         make(map[uuid.UUID]TrackRecord, len(data.Tracks)),
-		byNormPair:     make(map[string]TrackRecord, len(data.Tracks)),
-		ytExternalToID: make(map[string]uuid.UUID),
-		dislikedPairs:  make(map[string]struct{}),
-		recentPairs:    make(map[string]struct{}),
+		tracks:              make(map[uuid.UUID]TrackRecord, len(data.Tracks)),
+		byNormPair:          make(map[string]TrackRecord, len(data.Tracks)),
+		ytExternalToID:      make(map[string]uuid.UUID),
+		dislikedPairs:       make(map[string]struct{}),
+		dislikedSongs:       make(map[string]struct{}),
+		dislikedExternalIDs: make(map[string]struct{}),
+		recentPairs:         make(map[string]struct{}),
+		recentSongs:         make(map[string]struct{}),
+		servedTracks:        make(map[uuid.UUID]struct{}),
+		servedSongs:         make(map[string]struct{}),
 	}
 
 	for _, track := range data.Tracks {
@@ -169,11 +218,58 @@ func newCatalogIndex(data Dataset, profile TasteProfile) catalogIndex {
 	for id := range profile.DislikedTrackIDs {
 		if track, ok := ci.tracks[id]; ok {
 			ci.dislikedPairs[normPairKey(track.Artist, track.Title)] = struct{}{}
+			ci.dislikedSongs[NormalizeSongKey(track.Artist, track.Title)] = struct{}{}
+			for _, source := range track.Sources {
+				if externalID := strings.TrimSpace(source.ExternalID); externalID != "" {
+					ci.dislikedExternalIDs[externalID] = struct{}{}
+				}
+			}
+		}
+	}
+	for songKey := range profile.DislikedSongKeys {
+		if key := strings.TrimSpace(songKey); key != "" {
+			ci.dislikedSongs[key] = struct{}{}
+		}
+	}
+	for externalID := range profile.DislikedExternalIDs {
+		if key := strings.TrimSpace(externalID); key != "" {
+			ci.dislikedExternalIDs[key] = struct{}{}
+		}
+	}
+	for _, dislike := range data.UserDislikes {
+		if dislike.UserID != uuid.Nil && data.UserID != uuid.Nil && dislike.UserID != data.UserID {
+			continue
+		}
+		if trackID := dislike.TrackID; trackID != nil {
+			if track, ok := ci.tracks[*trackID]; ok {
+				ci.dislikedPairs[normPairKey(track.Artist, track.Title)] = struct{}{}
+				ci.dislikedSongs[NormalizeSongKey(track.Artist, track.Title)] = struct{}{}
+				for _, source := range track.Sources {
+					if externalID := strings.TrimSpace(source.ExternalID); externalID != "" {
+						ci.dislikedExternalIDs[externalID] = struct{}{}
+					}
+				}
+			}
+		}
+		if songKey := strings.TrimSpace(dislike.SongKey); songKey != "" {
+			ci.dislikedSongs[songKey] = struct{}{}
+		}
+		if externalID := strings.TrimSpace(dislike.ExternalID); externalID != "" {
+			ci.dislikedExternalIDs[externalID] = struct{}{}
 		}
 	}
 	for id := range profile.RecentPlayedTrackIDs {
 		if track, ok := ci.tracks[id]; ok {
 			ci.recentPairs[normPairKey(track.Artist, track.Title)] = struct{}{}
+			ci.recentSongs[NormalizeSongKey(track.Artist, track.Title)] = struct{}{}
+		}
+	}
+	for _, served := range data.RecentServed {
+		if served.TrackID != nil && *served.TrackID != uuid.Nil {
+			ci.servedTracks[*served.TrackID] = struct{}{}
+		}
+		if key := NormalizeSongKey(served.Artist, served.Title); key != "" {
+			ci.servedSongs[key] = struct{}{}
 		}
 	}
 	return ci
@@ -206,6 +302,20 @@ func (ci catalogIndex) isExcluded(c candidate, profile TasteProfile) bool {
 		if _, ok := profile.RecentPlayedTrackIDs[*c.trackID]; ok {
 			return true
 		}
+		if _, ok := ci.servedTracks[*c.trackID]; ok {
+			return true
+		}
+	}
+	for _, artistKey := range []string{
+		domain.NormalizeArtist(c.artistID),
+		domain.NormalizeArtist(c.artist),
+	} {
+		if artistKey == "" {
+			continue
+		}
+		if _, ok := profile.DislikedArtistKeys[artistKey]; ok {
+			return true
+		}
 	}
 	pair := normPairKey(c.artist, c.title)
 	if _, ok := ci.dislikedPairs[pair]; ok {
@@ -213,6 +323,49 @@ func (ci catalogIndex) isExcluded(c candidate, profile TasteProfile) bool {
 	}
 	if _, ok := ci.recentPairs[pair]; ok {
 		return true
+	}
+	songKey := NormalizeSongKey(c.artist, c.title)
+	if _, ok := ci.dislikedSongs[songKey]; ok {
+		return true
+	}
+	if _, ok := profile.DislikedSongKeys[songKey]; ok {
+		return true
+	}
+	if _, ok := ci.recentSongs[songKey]; ok {
+		return true
+	}
+	if _, ok := ci.servedSongs[songKey]; ok {
+		return true
+	}
+	if externalID := strings.TrimSpace(c.externalID); externalID != "" {
+		if _, ok := profile.DislikedExternalIDs[externalID]; ok {
+			return true
+		}
+		if _, ok := ci.dislikedExternalIDs[externalID]; ok {
+			return true
+		}
+	}
+	for _, source := range c.sources {
+		externalID := strings.TrimSpace(source.ExternalID)
+		if externalID == "" {
+			continue
+		}
+		if _, ok := profile.DislikedExternalIDs[externalID]; ok {
+			return true
+		}
+		if _, ok := ci.dislikedExternalIDs[externalID]; ok {
+			return true
+		}
+	}
+	if key := normalizeArtistKey(c.artistID); key != "" {
+		if _, ok := profile.DislikedArtistKeys[key]; ok {
+			return true
+		}
+	}
+	if key := domain.NormalizeArtist(c.artist); key != "" {
+		if _, ok := profile.DislikedArtistKeys[key]; ok {
+			return true
+		}
 	}
 	return false
 }
@@ -227,11 +380,15 @@ func candidateFromRecord(
 	trackID := track.ID
 	c := candidate{
 		trackID:     &trackID,
+		artistID:    trackArtistKey(track),
 		artist:      strings.TrimSpace(track.Artist),
 		title:       strings.TrimSpace(track.Title),
 		durationSec: track.DurationSec,
 		coverURL:    strings.TrimSpace(track.CoverURL),
 		sources:     copySources(track.Sources),
+		genres:      trackGenreKeys(track),
+		popularity:  track.Popularity,
+		releaseYear: track.ReleaseYear,
 		bucket:      bucket,
 		provider:    provider,
 		score:       score,
@@ -267,11 +424,13 @@ func candidateFromEdge(
 		})
 	}
 	c := candidate{
+		artistID:    domain.NormalizeArtist(artist),
 		artist:      artist,
 		title:       title,
 		durationSec: edge.TargetDurationSec,
 		coverURL:    strings.TrimSpace(edge.TargetCoverURL),
 		sources:     sources,
+		similarity:  clamp01(edge.MatchScore),
 		bucket:      bucket,
 		provider:    edge.Provider,
 		externalID:  strings.TrimSpace(edge.TargetExternalID),
@@ -337,6 +496,9 @@ func (e *Engine) buildGraphDiscovery(
 		cand := aggregate.candidate
 		cand.score = float64(len(aggregate.sources))
 		cand.edgeMatchSum = aggregate.matchSum
+		if len(aggregate.sources) > 0 {
+			cand.similarity = clamp01(aggregate.matchSum / float64(len(aggregate.sources)))
+		}
 		aggregates[key].candidate = cand
 	}
 	out := make([]candidate, 0, len(aggregates)+len(byCooccurrence))
@@ -402,6 +564,23 @@ func buildCooccurrence(data Dataset, profile TasteProfile, ci catalogIndex) []ca
 }
 
 func buildFamiliar(data Dataset, profile TasteProfile, ci catalogIndex, now time.Time) []candidate {
+	return buildFamiliarWithSettings(
+		data,
+		profile,
+		ci,
+		now,
+		domain.DefaultRecommendationSettings(),
+	)
+}
+
+func buildFamiliarWithSettings(
+	data Dataset,
+	profile TasteProfile,
+	ci catalogIndex,
+	now time.Time,
+	settings domain.RecommendationSettings,
+) []candidate {
+	settings = effectiveRecoSettings(settings)
 	lastPlayed := make(map[uuid.UUID]time.Time)
 	for _, event := range data.Events {
 		if event.UserID != data.UserID || event.OccurredAt.After(now) {
@@ -411,7 +590,7 @@ func buildFamiliar(data Dataset, profile TasteProfile, ci catalogIndex, now time
 			lastPlayed[event.TrackID] = event.OccurredAt
 		}
 	}
-	sevenDaysAgo := now.Add(-domain.RecoFamiliarUnplayedHours * time.Hour)
+	unplayedCutoff := now.Add(-time.Duration(settings.FamiliarUnplayedHours) * time.Hour)
 
 	out := make([]candidate, 0, len(data.Tracks))
 	for _, track := range data.Tracks {
@@ -421,7 +600,7 @@ func buildFamiliar(data Dataset, profile TasteProfile, ci catalogIndex, now time
 		if artistScore <= 0 && !liked {
 			continue
 		}
-		if played, ok := lastPlayed[track.ID]; ok && played.After(sevenDaysAgo) {
+		if played, ok := lastPlayed[track.ID]; ok && played.After(unplayedCutoff) {
 			continue
 		}
 
@@ -442,6 +621,23 @@ func buildFamiliar(data Dataset, profile TasteProfile, ci catalogIndex, now time
 }
 
 func buildSocial(data Dataset, profile TasteProfile, ci catalogIndex, now time.Time) []candidate {
+	return buildSocialWithSettings(
+		data,
+		profile,
+		ci,
+		now,
+		domain.DefaultRecommendationSettings(),
+	)
+}
+
+func buildSocialWithSettings(
+	data Dataset,
+	profile TasteProfile,
+	ci catalogIndex,
+	now time.Time,
+	settings domain.RecommendationSettings,
+) []candidate {
+	settings = effectiveRecoSettings(settings)
 	otherUsers := make(map[uuid.UUID]struct{})
 	for _, reaction := range data.Reactions {
 		if reaction.UserID != data.UserID && reaction.UserID != uuid.Nil {
@@ -468,7 +664,7 @@ func buildSocial(data Dataset, profile TasteProfile, ci catalogIndex, now time.T
 	}
 	aggregates := make(map[string]*socialAggregate)
 	for _, otherID := range userIDs {
-		otherProfile := buildTasteProfile(data, otherID, now)
+		otherProfile := buildTasteProfileWithSettings(data, otherID, now, settings)
 		similarity := SocialSimilarity(profile, otherProfile)
 		if similarity <= 0 {
 			continue
@@ -607,6 +803,23 @@ func buildExploration(
 }
 
 func (e *Engine) buildPopular(data Dataset, profile TasteProfile, ci catalogIndex, now time.Time) []candidate {
+	return e.buildPopularWithSettings(
+		data,
+		profile,
+		ci,
+		now,
+		domain.DefaultRecommendationSettings(),
+	)
+}
+
+func (e *Engine) buildPopularWithSettings(
+	data Dataset,
+	profile TasteProfile,
+	ci catalogIndex,
+	now time.Time,
+	settings domain.RecommendationSettings,
+) []candidate {
+	settings = effectiveRecoSettings(settings)
 	popularity := make(map[uuid.UUID]float64)
 	for _, reaction := range data.Reactions {
 		if reaction.UserID == data.UserID || reaction.UserID == uuid.Nil {
@@ -615,7 +828,7 @@ func (e *Engine) buildPopular(data Dataset, profile TasteProfile, ci catalogInde
 		if reaction.Reaction != domain.ReactionLike {
 			continue
 		}
-		if _, within := profileAgeDays(now, reaction.UpdatedAt); !within {
+		if _, within := profileAgeDaysWithHorizon(now, reaction.UpdatedAt, settings.ProfileHorizonDays); !within {
 			continue
 		}
 		popularity[reaction.TrackID] += EventWeight(domain.EventLike)
@@ -629,7 +842,7 @@ func (e *Engine) buildPopular(data Dataset, profile TasteProfile, ci catalogInde
 		default:
 			continue
 		}
-		if _, within := profileAgeDays(now, event.OccurredAt); !within {
+		if _, within := profileAgeDaysWithHorizon(now, event.OccurredAt, settings.ProfileHorizonDays); !within {
 			continue
 		}
 		popularity[event.TrackID] += EventWeight(event.EventType)
@@ -701,7 +914,22 @@ func buildChartCandidates(
 }
 
 func selectColdStart(items []candidate, profile TasteProfile, limit int) []candidate {
-	items = finalizeCandidates(items, profile)
+	return selectColdStartWithSettings(
+		items,
+		profile,
+		limit,
+		domain.DefaultRecommendationSettings(),
+	)
+}
+
+func selectColdStartWithSettings(
+	items []candidate,
+	profile TasteProfile,
+	limit int,
+	settings domain.RecommendationSettings,
+) []candidate {
+	settings = effectiveRecoSettings(settings)
+	items = finalizeCandidatesWithSettings(items, profile, settings)
 	sortCandidates(items)
 	selected := make([]candidate, 0, limit)
 	used := make(map[string]struct{})
@@ -712,7 +940,7 @@ func selectColdStart(items []candidate, profile TasteProfile, limit int) []candi
 		if _, exists := used[cand.key]; exists {
 			continue
 		}
-		if artistBlocked(cand, selected) {
+		if artistBlocked(cand, selected, settings.AntiClumpWindow) {
 			continue
 		}
 		used[cand.key] = struct{}{}
@@ -726,7 +954,22 @@ func selectBucketed(
 	profile TasteProfile,
 	limit int,
 ) []candidate {
-	quotas := QuotasForLimit(limit)
+	return selectBucketedWithSettings(
+		buckets,
+		profile,
+		limit,
+		domain.DefaultRecommendationSettings(),
+	)
+}
+
+func selectBucketedWithSettings(
+	buckets map[domain.RecoBucket][]candidate,
+	profile TasteProfile,
+	limit int,
+	settings domain.RecommendationSettings,
+) []candidate {
+	settings = effectiveRecoSettings(settings)
+	quotas := quotasForLimitWithSettings(limit, settings)
 	type bucketState struct {
 		items []candidate
 		used  []bool
@@ -734,7 +977,7 @@ func selectBucketed(
 	states := make(map[domain.RecoBucket]*bucketState, len(quotas))
 	remainingQuota := make(map[domain.RecoBucket]int, len(quotas))
 	for _, quota := range quotas {
-		items := finalizeCandidates(buckets[quota.Bucket], profile)
+		items := finalizeCandidatesWithSettings(buckets[quota.Bucket], profile, settings)
 		sortCandidates(items)
 		states[quota.Bucket] = &bucketState{
 			items: items,
@@ -760,7 +1003,7 @@ func selectBucketed(
 				state.used[idx] = true
 				continue
 			}
-			if artistBlocked(cand, selected) {
+			if artistBlocked(cand, selected, settings.AntiClumpWindow) {
 				continue
 			}
 			state.used[idx] = true
@@ -810,7 +1053,7 @@ func selectBucketed(
 					state.used[idx] = true
 					continue
 				}
-				if artistBlocked(cand, selected) {
+				if artistBlocked(cand, selected, settings.AntiClumpWindow) {
 					continue
 				}
 				if !foundBest || cand.score > best.score {
@@ -834,12 +1077,25 @@ func selectBucketed(
 }
 
 func finalizeCandidates(items []candidate, profile TasteProfile) []candidate {
+	return finalizeCandidatesWithSettings(
+		items,
+		profile,
+		domain.DefaultRecommendationSettings(),
+	)
+}
+
+func finalizeCandidatesWithSettings(
+	items []candidate,
+	profile TasteProfile,
+	settings domain.RecommendationSettings,
+) []candidate {
+	settings = effectiveRecoSettings(settings)
 	if len(items) == 0 {
 		return []candidate{}
 	}
 	bestByKey := make(map[string]candidate, len(items))
 	for _, cand := range items {
-		cand.score = applyArtistPenalty(cand.score, cand.artist, profile)
+		cand.score = applyArtistPenaltyWithSettings(cand.score, cand.artist, profile, settings)
 		cand.sources = copySources(cand.sources)
 		identity := cand.key
 		if identity == "" {
@@ -883,9 +1139,12 @@ func candidateSortLess(a, b candidate) bool {
 	return a.externalID < b.externalID
 }
 
-func artistBlocked(cand candidate, selected []candidate) bool {
+func artistBlocked(cand candidate, selected []candidate, window int) bool {
+	if window <= 1 {
+		return false
+	}
 	artist := normalizeText(cand.artist)
-	start := len(selected) - (domain.RecoAntiClumpWindow - 1)
+	start := len(selected) - (window - 1)
 	if start < 0 {
 		start = 0
 	}
@@ -918,8 +1177,70 @@ func normPairKey(artist, title string) string {
 	return normalizeText(artist) + "\x00" + normalizeText(title)
 }
 
+// NormalizeSongKey builds a stable song key from the artist and title pair.
+// Bracket contents such as "(Official Audio)" are ignored, noise words are
+// dropped, and each side is represented as sorted unique alphanumeric tokens.
+func NormalizeSongKey(artist, title string) string {
+	return domain.NormalizeSongKey(artist, title)
+}
+
+// normalizeSongKey is kept as an internal alias for older call sites.
+func normalizeSongKey(artist, title string) string {
+	return NormalizeSongKey(artist, title)
+}
+
+func sortedTextTokens(value string) string {
+	tokens := strings.Fields(value)
+	if len(tokens) == 0 {
+		return ""
+	}
+	sort.Strings(tokens)
+	return strings.Join(tokens, " ")
+}
+
+func mergeSeedIDs(existing []uuid.UUID, seeds ...uuid.UUID) []uuid.UUID {
+	if len(seeds) == 0 {
+		return existing
+	}
+	seen := make(map[uuid.UUID]struct{}, len(existing)+len(seeds))
+	out := make([]uuid.UUID, 0, len(existing)+len(seeds))
+	for _, id := range existing {
+		if id == uuid.Nil {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, id := range seeds {
+		if id == uuid.Nil {
+			continue
+		}
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
+}
+
 func normalizeText(value string) string {
-	return strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(value))), " ")
+	var builder strings.Builder
+	lastSpace := true
+	for _, r := range strings.ToLower(strings.TrimSpace(value)) {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			builder.WriteRune(r)
+			lastSpace = false
+		} else if !lastSpace {
+			builder.WriteByte(' ')
+			lastSpace = true
+		}
+	}
+	return strings.TrimSpace(builder.String())
 }
 
 func copySources(sources []domain.TrackSource) []domain.TrackSource {

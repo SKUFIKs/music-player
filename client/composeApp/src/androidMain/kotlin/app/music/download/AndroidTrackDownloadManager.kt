@@ -7,6 +7,7 @@ import app.music.data.api.AuthorizedHttpClient
 import app.music.data.local.DownloadedTrackRecord
 import app.music.data.local.DownloadedTracksStore
 import app.music.data.local.KeyValueStorage
+import app.music.domain.AppLanguage
 import app.music.domain.DownloadsState
 import app.music.domain.LikedSongsDownloadState
 import app.music.domain.LocalDownloadedAudio
@@ -19,6 +20,8 @@ import app.music.domain.TrackDownloadManager
 import app.music.domain.TrackDownloadStatus
 import app.music.domain.downloadKey
 import app.music.domain.downloadSourceKey
+import app.music.ui.DownloadStrings
+import app.music.ui.stringsFor
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -76,6 +79,10 @@ class AndroidTrackDownloadManager(
     private val concurrency = Semaphore(MAX_CONCURRENT_DOWNLOADS)
     private val lock = Any()
     private val activeJobs = mutableListOf<DownloadHandle>()
+
+    private fun downloadStrings(): DownloadStrings = stringsFor(
+        runCatching { settingsRepository.language() }.getOrDefault(AppLanguage.RUSSIAN),
+    ).download
 
     private val initialLikedEnabled = storage.getBoolean(KEY_LIKED_SONGS_ENABLED, false)
     private val _state = MutableStateFlow(
@@ -429,7 +436,7 @@ class AndroidTrackDownloadManager(
 
             val url = streamUrlFor(canonical)
             if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
-                throw IOException("Не удалось создать папку для скачивания")
+                throw IOException(downloadStrings().folderCreateFailed)
             }
             val target = File(downloadsDir, fileNameFor(currentKey))
             targetFile = target
@@ -444,7 +451,7 @@ class AndroidTrackDownloadManager(
             }
             currentCoroutineContext().ensureActive()
             if (!part.exists() || part.length() <= 0L) {
-                throw IOException("Получен пустой аудиофайл")
+                throw IOException(downloadStrings().emptyFile)
             }
             if (fromLiked && !_state.value.likedSongs.enabled) {
                 throw CancellationException("Скачивание любимых треков отменено")
@@ -536,7 +543,7 @@ class AndroidTrackDownloadManager(
         if (!videoId.isNullOrEmpty()) {
             return "$baseUrl/api/v1/stream/$videoId"
         }
-        throw IOException("Не удалось определить источник трека")
+        throw IOException(downloadStrings().sourceMissing)
     }
 
     private suspend fun downloadToFile(
@@ -564,19 +571,19 @@ class AndroidTrackDownloadManager(
                 totalBytes = chunk.totalBytes
             } else if (chunk.totalBytes != null) {
                 if (totalBytes != null && chunk.totalBytes != totalBytes) {
-                    throw IOException("Размер аудиофайла изменился во время загрузки")
+                    throw IOException(downloadStrings().sizeChanged)
                 }
                 totalBytes = chunk.totalBytes
             }
             if (chunk.bytesWritten <= 0L) {
-                throw IOException("Получен пустой фрагмент аудиофайла")
+                throw IOException(downloadStrings().emptyChunk)
             }
             offset += chunk.bytesWritten
             firstRequest = false
 
             if (totalBytes != null) {
                 if (offset > totalBytes) {
-                    throw IOException("Загружено больше данных, чем ожидалось")
+                    throw IOException(downloadStrings().tooMuchData)
                 }
                 if (offset == totalBytes) {
                     return mimeType ?: DEFAULT_MIME_TYPE
@@ -585,7 +592,7 @@ class AndroidTrackDownloadManager(
                 return mimeType ?: DEFAULT_MIME_TYPE
             }
         }
-        throw IOException("Не удалось завершить загрузку аудиофайла")
+        throw IOException(downloadStrings().finishFailed)
     }
 
     private suspend fun downloadChunkWithRetry(
@@ -687,27 +694,28 @@ class AndroidTrackDownloadManager(
                             if (!result.isSuccessful) {
                                 throw DownloadHttpException(result.code)
                             }
-                            val body = result.body ?: throw IOException("Пустой ответ сервера")
+                            val body = result.body
+                                ?: throw IOException(downloadStrings().emptyResponse)
                             val contentRange = parseDownloadContentRange(
                                 result.header("Content-Range"),
                             )
                             if (expectedOffset > 0L) {
                                 if (result.code != 206) {
                                     throw IOException(
-                                        "Сервер не поддерживает частичную загрузку аудио",
+                                        downloadStrings().rangeUnsupported,
                                     )
                                 }
                                 if (contentRange == null ||
                                     contentRange.start != expectedOffset
                                 ) {
                                     throw IOException(
-                                        "Сервер вернул неверный диапазон аудиофайла",
+                                        downloadStrings().invalidRange,
                                     )
                                 }
                             } else if (result.code == 206) {
                                 if (contentRange == null || contentRange.start != 0L) {
                                     throw IOException(
-                                        "Сервер вернул неверный диапазон аудиофайла",
+                                        downloadStrings().invalidRange,
                                     )
                                 }
                             }
@@ -718,14 +726,16 @@ class AndroidTrackDownloadManager(
                                     null
                                 }
                             if (total != null && !isTrackSizeWithinLimit(total)) {
-                                throw DownloadSizeLimitException()
+                                throw DownloadSizeLimitException(
+                                    downloadStrings().sizeLimitExceeded,
+                                )
                             }
                             if (expectedOffset == 0L && total != null) {
                                 val usable = downloadsDir.usableSpace
                                 if (usable > 0 &&
                                     usable < total + MIN_FREE_SPACE_BYTES
                                 ) {
-                                    throw IOException("Недостаточно свободного места")
+                                    throw IOException(downloadStrings().insufficientSpace)
                                 }
                             }
                             val contentType = result.header("Content-Type")
@@ -769,7 +779,9 @@ class AndroidTrackDownloadManager(
                                         written += read
                                         val absoluteDownloaded = expectedOffset + written
                                         if (!isTrackSizeWithinLimit(absoluteDownloaded)) {
-                                            throw DownloadSizeLimitException()
+                                            throw DownloadSizeLimitException(
+                                                downloadStrings().sizeLimitExceeded,
+                                            )
                                         }
                                         val now = SystemClock.elapsedRealtime()
                                         if (now - lastReport >= PROGRESS_UPDATE_INTERVAL_MS ||
@@ -1015,19 +1027,22 @@ class AndroidTrackDownloadManager(
     }
 
     private fun downloadErrorMessage(error: Throwable): String = when (error) {
+        is DownloadSizeMismatchException -> downloadStrings().sizeChanged
+
         is DownloadHttpException -> when (error.statusCode) {
-            401, 403 -> "Нет доступа к треку"
-            404 -> "Трек недоступен"
-            in 500..599 -> "Сервер временно недоступен"
-            else -> "Ошибка сервера (${error.statusCode})"
+            401, 403 -> downloadStrings().accessDenied
+            404 -> downloadStrings().trackUnavailable
+            in 500..599 -> downloadStrings().serverUnavailable
+            else -> downloadStrings().serverError(error.statusCode)
         }
 
         is IOException -> error.message
             ?.takeIf(String::isNotBlank)
             ?.takeUnless { it.contains("Canceled", ignoreCase = true) }
-            ?: "Проверьте подключение к интернету"
+            ?: downloadStrings().checkConnection
 
-        else -> error.message?.takeIf(String::isNotBlank) ?: "Не удалось скачать трек"
+        else -> error.message?.takeIf(String::isNotBlank)
+            ?: downloadStrings().downloadFailed
     }
 
     private class DownloadHandle(
@@ -1041,8 +1056,7 @@ class AndroidTrackDownloadManager(
 
     private class DownloadHttpException(val statusCode: Int) : IOException("HTTP $statusCode")
 
-    private class DownloadSizeLimitException :
-        IOException("Размер аудиофайла превышает допустимый лимит")
+    private class DownloadSizeLimitException(message: String) : IOException(message)
 
     private class PartialDownloadException(
         cause: IOException,
@@ -1086,7 +1100,7 @@ internal fun mergeDownloadedChunks(
         next.totalBytes != null &&
         knownTotal != next.totalBytes
     ) {
-        throw IOException("Размер аудиофайла изменился во время загрузки")
+        throw DownloadSizeMismatchException()
     }
     return DownloadedChunk(
         bytesWritten = accumulated.bytesWritten + next.bytesWritten,
@@ -1096,6 +1110,8 @@ internal fun mergeDownloadedChunks(
         complete = next.complete,
     )
 }
+
+internal class DownloadSizeMismatchException : IOException()
 
 internal fun isRetryableDownloadStatus(statusCode: Int): Boolean =
     statusCode == 401 ||

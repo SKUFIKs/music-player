@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,8 +34,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.music.domain.User
+import app.music.domain.AppLanguage
+import app.music.domain.AppThemeMode
+import app.music.ui.AppStrings
 import app.music.ui.AppUiState
 import app.music.ui.AppViewModel
+import app.music.ui.LocalAppStrings
 import app.music.ui.components.ConnectionSettingsCard
 import app.music.ui.components.InlineNoticeBanner
 
@@ -42,6 +48,7 @@ fun SettingsScreen(
     uiState: AppUiState,
     viewModel: AppViewModel,
 ) {
+    val strings = LocalAppStrings.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -52,16 +59,23 @@ fun SettingsScreen(
     ) {
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Настройки",
+            text = strings.settings.title,
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(12.dp))
         uiState.currentUser?.let { user ->
-            AccountCard(user)
+            AccountCard(user, strings)
             Spacer(Modifier.height(14.dp))
         }
+        AppearanceSettingsCard(
+            themeMode = uiState.themeMode,
+            language = uiState.language,
+            onThemeSelected = viewModel::selectThemeMode,
+            onLanguageSelected = viewModel::selectLanguage,
+        )
+        Spacer(Modifier.height(14.dp))
         ConnectionSettingsCard(
             draft = uiState.settingsDraft,
             enabled = true,
@@ -80,7 +94,7 @@ fun SettingsScreen(
                 modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.size(8.dp))
-            Text("Сохранить настройки")
+            Text(strings.settings.saveButton)
         }
         uiState.settingsMessage?.let { message ->
             Spacer(Modifier.height(12.dp))
@@ -112,14 +126,103 @@ fun SettingsScreen(
                 modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.size(8.dp))
-            Text("Выйти из аккаунта")
+            Text(strings.settings.logoutButton)
         }
         Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun AccountCard(user: User) {
+private fun AppearanceSettingsCard(
+    themeMode: AppThemeMode,
+    language: AppLanguage,
+    onThemeSelected: (AppThemeMode) -> Unit,
+    onLanguageSelected: (AppLanguage) -> Unit,
+) {
+    val strings = LocalAppStrings.current
+    OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = strings.settings.appearanceTitle,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = strings.settings.themeTitle,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            AppThemeMode.entries.forEach { mode ->
+                val label = when (mode) {
+                    AppThemeMode.SYSTEM -> strings.settings.themeSystem
+                    AppThemeMode.LIGHT -> strings.settings.themeLight
+                    AppThemeMode.DARK -> strings.settings.themeDark
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onThemeSelected(mode) }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = themeMode == mode,
+                        onClick = { onThemeSelected(mode) },
+                    )
+                    Spacer(Modifier.size(8.dp))
+                    Text(text = label, style = MaterialTheme.typography.bodyLarge)
+                }
+            }
+            Text(
+                text = strings.settings.languageTitle,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LanguageChoice(
+                    label = strings.settings.languageRussian,
+                    selected = language == AppLanguage.RUSSIAN,
+                    onClick = { onLanguageSelected(AppLanguage.RUSSIAN) },
+                    modifier = Modifier.weight(1f),
+                )
+                LanguageChoice(
+                    label = strings.settings.languageEnglish,
+                    selected = language == AppLanguage.ENGLISH,
+                    onClick = { onLanguageSelected(AppLanguage.ENGLISH) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LanguageChoice(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected, onClick = onClick)
+        Spacer(Modifier.size(6.dp))
+        Text(text = label, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@Composable
+private fun AccountCard(user: User, strings: AppStrings) {
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(16.dp),
@@ -147,9 +250,9 @@ private fun AccountCard(user: User) {
                 )
                 Text(
                     text = if (user.role.equals("admin", ignoreCase = true)) {
-                        "Администратор"
+                        strings.settings.accountRoleAdmin
                     } else {
-                        "Пользователь"
+                        strings.settings.accountRoleUser
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

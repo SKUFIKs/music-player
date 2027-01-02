@@ -51,6 +51,7 @@ func NewRouter(deps Dependencies) http.Handler {
 
 	r.With(a.authenticate).Post("/api/v1/tracks/resolve-sync", a.handleResolveTrack)
 	r.With(a.authenticate).Put("/api/v1/tracks/{id}/reaction", a.handleReaction)
+	r.With(a.authenticate).Post("/api/v1/dislikes/artist/{artist_id}", a.handleDislikeArtist)
 	r.With(a.authenticate).Get("/api/v1/tracks/{id}/stream", a.handleTrackStream)
 	r.With(a.authenticate).Post("/api/v1/events", a.handleEvents)
 	r.With(a.authenticate).Get("/api/v1/me", a.handleMe)
@@ -58,6 +59,9 @@ func NewRouter(deps Dependencies) http.Handler {
 	r.With(a.authenticate, a.requireAdmin).Post("/api/v1/invites", a.handleCreateInvite)
 	r.With(a.authenticate, a.requireAdmin).Get("/api/v1/admin/overview", a.handleAdminOverview)
 	r.With(a.authenticate, a.requireAdmin).Get("/api/v1/admin/invites", a.handleAdminInvites)
+	r.With(a.authenticate, a.requireAdmin).Get("/api/v1/admin/listening/events", a.handleAdminListeningEvents)
+	r.With(a.authenticate, a.requireAdmin).Get("/api/v1/admin/listening/export", a.handleAdminListeningExport)
+	r.With(a.authenticate, a.requireAdmin).Get("/api/v1/admin/recommendations/export", a.handleAdminRecommendationExport)
 	r.With(a.authenticate).Get("/api/v1/search", a.handleSearch)
 	r.With(a.authenticate).Get("/api/v1/stream/{videoId}", a.handleStreamByVideoID)
 	r.With(a.authenticate).Get("/api/v1/covers", a.handleCover)

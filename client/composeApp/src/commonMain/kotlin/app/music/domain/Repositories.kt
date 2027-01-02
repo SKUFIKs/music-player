@@ -17,6 +17,12 @@ interface SettingsRepository {
     fun setServerUrl(url: String)
     fun proxyConfig(): ProxyConfig
     fun setProxyConfig(config: ProxyConfig)
+
+    fun language(): AppLanguage = AppLanguage.RUSSIAN
+    fun setLanguage(language: AppLanguage) = Unit
+
+    fun themeMode(): AppThemeMode = AppThemeMode.SYSTEM
+    fun setThemeMode(mode: AppThemeMode) = Unit
 }
 
 interface AuthRepository {
@@ -78,8 +84,24 @@ interface MusicRepository {
     suspend fun enqueueEvent(event: ListeningEvent)
     suspend fun flushPendingEvents(): Int
 
+    /**
+     * Returns true when the track (or its normalized artist/song metadata) is
+     * present in the local blacklist. Default implementations keep existing
+     * test/fake repositories source-compatible.
+     */
+    suspend fun isTrackBlocked(track: Track): Boolean = false
+
+    /** Persists a disliked track locally so metadata variants cannot leak back. */
+    suspend fun recordDislike(track: Track) = Unit
+
+    /** Permanently excludes all tracks of the given artist. */
+    suspend fun banArtist(artistId: String) = Unit
+
     suspend fun recommendationWave(limit: Int = 20): RecommendationWave =
         unsupportedStage3("recommendationWave")
+
+    suspend fun recommendationWave(limit: Int, sessionId: String?): RecommendationWave =
+        recommendationWave(limit)
 
     suspend fun submitRelatedTracks(trackId: String, items: List<RelatedTrack>) = Unit
 
@@ -119,6 +141,16 @@ interface AudioPlayerController {
         if (items.isEmpty()) return
         val index = startIndex.coerceIn(items.indices)
         play(items[index].track, items.map { it.track })
+    }
+
+    /**
+     * Replaces the local queue while the current playback should stay intact
+     * when its item is retained at the selected index. Controllers that cannot
+     * update a queue in place fall back to starting the replacement queue.
+     */
+    suspend fun replaceQueue(items: List<QueueItem>, startIndex: Int = 0) {
+        if (items.isEmpty()) return
+        playQueue(items, startIndex)
     }
 
     suspend fun appendQueue(items: List<QueueItem>) = Unit

@@ -4,22 +4,21 @@ import "strings"
 
 const (
 	audioCodecOther = 0
-	audioCodecM4A   = 1
-	audioCodecOpus  = 2
+	audioCodecOpus  = 1
+	audioCodecM4A   = 2
 
 	preferredBitrateMin = 96
 	preferredBitrateMax = 192
 )
 
 // selectBestAudioFormat picks the best progressive audio stream from
-// adaptiveFormats: audio/webm Opus or audio/mp4 M4A around 128-160 kbps with a
-// direct URL. Formats without a direct URL (for example signatureCipher) are
-// ignored because the relay needs a ready-to-use googlevideo.com URL.
+// adaptiveFormats with a direct URL. AAC/M4A is preferred over Opus when both
+// are available in the 96-192 kbps range. Opus remains the fallback.
 func selectBestAudioFormat(formats []playerFormat) (playerFormat, bool) {
 	bestIndex := -1
 	bestTier := -1
-	bestBitrate := -1
 	bestCodec := -1
+	bestBitrate := -1
 	for index, format := range formats {
 		if !isDirectAudioFormat(format) {
 			continue
@@ -31,12 +30,12 @@ func selectBestAudioFormat(formats []playerFormat) (playerFormat, bool) {
 		}
 		tier := formatBitrateTier(normalizeBitrateKbps(bitrate))
 		if tier > bestTier ||
-			(tier == bestTier && bitrate > bestBitrate) ||
-			(tier == bestTier && bitrate == bestBitrate && codec > bestCodec) {
+			(tier == bestTier && codec > bestCodec) ||
+			(tier == bestTier && codec == bestCodec && bitrate > bestBitrate) {
 			bestIndex = index
 			bestTier = tier
-			bestBitrate = bitrate
 			bestCodec = codec
+			bestBitrate = bitrate
 		}
 	}
 	if bestIndex < 0 {
@@ -66,10 +65,10 @@ func isDirectAudioFormat(format playerFormat) bool {
 func formatAudioCodecRank(mimeType string) int {
 	mime := strings.ToLower(mimeType)
 	switch {
-	case strings.Contains(mime, "opus") || strings.Contains(mime, "webm"):
-		return audioCodecOpus
 	case strings.Contains(mime, "mp4") || strings.Contains(mime, "m4a") || strings.Contains(mime, "aac"):
 		return audioCodecM4A
+	case strings.Contains(mime, "opus") || strings.Contains(mime, "webm"):
+		return audioCodecOpus
 	default:
 		return audioCodecOther
 	}

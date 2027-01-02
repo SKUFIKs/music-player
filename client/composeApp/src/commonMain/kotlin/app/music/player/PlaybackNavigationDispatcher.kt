@@ -1,10 +1,14 @@
 package app.music.player
 
+import app.music.domain.AppLanguage
+
 data class PlaybackLikeState(
     val liked: Boolean = false,
     val enabled: Boolean = false,
     val trackId: String? = null,
     val recommendationId: String? = null,
+    val disliked: Boolean = false,
+    val language: AppLanguage = AppLanguage.RUSSIAN,
 )
 
 /**
@@ -20,6 +24,9 @@ internal object PlaybackNavigationDispatcher {
 
     @Volatile
     private var toggleLikeHandler: (() -> Boolean)? = null
+
+    @Volatile
+    private var dislikeAndSkipHandler: (() -> Boolean)? = null
 
     @Volatile
     private var likeStateListener: ((PlaybackLikeState) -> Unit)? = null
@@ -41,6 +48,10 @@ internal object PlaybackNavigationDispatcher {
         toggleLikeHandler = handler
     }
 
+    fun registerDislikeAndSkip(handler: (() -> Boolean)?) {
+        dislikeAndSkipHandler = handler
+    }
+
     fun currentLikeState(): PlaybackLikeState = synchronized(stateLock) { likeState }
 
     fun updateLikeState(
@@ -48,12 +59,16 @@ internal object PlaybackNavigationDispatcher {
         enabled: Boolean,
         trackId: String? = null,
         recommendationId: String? = null,
+        disliked: Boolean = false,
+        language: AppLanguage = AppLanguage.RUSSIAN,
     ) {
         val updated = PlaybackLikeState(
             liked = liked,
             enabled = enabled,
             trackId = trackId,
             recommendationId = recommendationId,
+            disliked = disliked,
+            language = language,
         )
         var changed = false
         val listener: ((PlaybackLikeState) -> Unit)?
@@ -95,10 +110,16 @@ internal object PlaybackNavigationDispatcher {
         return handler()
     }
 
+    fun requestDislikeAndSkip(): Boolean {
+        val handler = dislikeAndSkipHandler ?: return false
+        return handler()
+    }
+
     internal fun resetForTests() {
         nextHandler = null
         previousHandler = null
         toggleLikeHandler = null
+        dislikeAndSkipHandler = null
         likeStateListener = null
         synchronized(stateLock) {
             likeState = PlaybackLikeState()

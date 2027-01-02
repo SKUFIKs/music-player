@@ -14,15 +14,17 @@ import androidx.compose.ui.unit.dp
 import app.music.ui.AppUiState
 import app.music.ui.AppViewModel
 import app.music.ui.LibraryTab
+import app.music.ui.LocalAppStrings
 
 @Composable
 fun MediaLibraryScreen(
     uiState: AppUiState,
     viewModel: AppViewModel,
 ) {
+    val strings = LocalAppStrings.current
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
-            text = "Медиатека",
+            text = strings.library.title,
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
@@ -38,8 +40,8 @@ fun MediaLibraryScreen(
                     text = {
                         Text(
                             text = when (tab) {
-                                LibraryTab.FAVORITES -> "Избранное"
-                                LibraryTab.PLAYLISTS -> "Плейлисты"
+                                LibraryTab.FAVORITES -> strings.library.favoritesTab
+                                LibraryTab.PLAYLISTS -> strings.library.playlistsTab
                             },
                         )
                     },

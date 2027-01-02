@@ -4,7 +4,6 @@
 *.test
 coverage.out
 
-docs
 # Local environment
 .env
 

@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import app.music.domain.TrackDownload
 import app.music.domain.TrackDownloadStatus
+import app.music.ui.LocalAppStrings
 
 @Composable
 fun TrackDownloadButton(
@@ -24,6 +25,7 @@ fun TrackDownloadButton(
     idleTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     if (onClick == null) return
+    val strings = LocalAppStrings.current
     IconButton(
         onClick = onClick,
         modifier = modifier.size(42.dp),
@@ -56,7 +58,7 @@ fun TrackDownloadButton(
             TrackDownloadStatus.DOWNLOADED -> {
                 Icon(
                     imageVector = Icons.Rounded.DownloadDone,
-                    contentDescription = "Трек скачан. Удалить скачанную копию",
+                    contentDescription = strings.common.downloadedRemove,
                     tint = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -64,7 +66,7 @@ fun TrackDownloadButton(
             TrackDownloadStatus.FAILED -> {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Не удалось скачать трек. Повторить",
+                    contentDescription = strings.common.downloadRetry,
                     tint = MaterialTheme.colorScheme.error,
                 )
             }
@@ -72,7 +74,7 @@ fun TrackDownloadButton(
             null -> {
                 Icon(
                     imageVector = Icons.Rounded.Download,
-                    contentDescription = "Скачать трек",
+                    contentDescription = strings.common.downloadTrack,
                     tint = idleTint,
                 )
             }

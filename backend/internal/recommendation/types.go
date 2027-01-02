@@ -25,17 +25,36 @@ type EventRecord struct {
 	TrackID    uuid.UUID
 	EventType  domain.EventType
 	OccurredAt time.Time
+	ListenedMs int
+	DurationMs int
 }
 
 // TrackRecord is a canonical catalog track with all its provider sources.
 type TrackRecord struct {
 	ID          uuid.UUID
+	ArtistID    string
 	Artist      string
 	Title       string
 	Album       string
 	DurationSec int
 	CoverURL    string
+	Genres      []string
+	Tags        []string
+	ReleaseYear int
+	Popularity  float64
+	UpdatedAt   time.Time
 	Sources     []domain.TrackSource
+}
+
+// UserDislikeRecord is one user_dislikes row. At least one of TrackID,
+// ArtistID, SongKey or ExternalID is set.
+type UserDislikeRecord struct {
+	UserID     uuid.UUID
+	TrackID    *uuid.UUID
+	ArtistID   string
+	SongKey    string
+	ExternalID string
+	CreatedAt  time.Time
 }
 
 // PlaylistRecord is a playlist reduced to the ordered track ids needed for
@@ -44,6 +63,14 @@ type PlaylistRecord struct {
 	ID       uuid.UUID
 	OwnerID  uuid.UUID
 	TrackIDs []uuid.UUID
+}
+
+// ServedTrackRecord is a recently served recommendation impression used to
+// avoid repeating the same tracks across consecutive legacy wave batches.
+type ServedTrackRecord struct {
+	TrackID *uuid.UUID
+	Artist  string
+	Title   string
 }
 
 // Dataset contains the bounded database snapshot used to build one wave.
@@ -58,6 +85,8 @@ type Dataset struct {
 	Tracks           []TrackRecord
 	SimilarEdges     []domain.SimilarTrackEdge
 	Playlists        []PlaylistRecord
+	UserDislikes     []UserDislikeRecord
+	RecentServed     []ServedTrackRecord
 	ListenedTrackIDs map[uuid.UUID]struct{}
 }
 
@@ -81,6 +110,34 @@ type Repository interface {
 	) ([]domain.ArtistRelation, bool, error)
 	SaveArtistRelations(ctx context.Context, relations []domain.ArtistRelation) error
 	RecommendationStats(ctx context.Context, days int, now time.Time) (domain.RecoStats, error)
+	GetRecommendationSettings(ctx context.Context) (domain.RecommendationSettings, error)
+	UpdateRecommendationSettings(
+		ctx context.Context,
+		settings domain.RecommendationSettings,
+		updatedBy uuid.UUID,
+		updatedAt time.Time,
+	) (domain.RecommendationSettings, error)
+}
+
+// ProfileRepository persists the aggregated Stage 4 taste profile.
+type ProfileRepository interface {
+	SaveUserProfile(
+		ctx context.Context,
+		userID uuid.UUID,
+		topGenres, topArtists map[string]float64,
+		recentSeeds []uuid.UUID,
+		updatedAt time.Time,
+	) error
+}
+
+// ProfileDirectory enumerates users for the background profile worker.
+type ProfileDirectory interface {
+	ListUserIDs(ctx context.Context) ([]uuid.UUID, error)
+}
+
+// SessionTrackLoader loads a small set of tracks for live session updates.
+type SessionTrackLoader interface {
+	LoadTracksByIDs(ctx context.Context, trackIDs []uuid.UUID) ([]TrackRecord, error)
 }
 
 // Metrics is the recommendation metrics surface used by the service and

@@ -1,6 +1,8 @@
 package app.music.data.local
 
 import app.music.domain.AuthTokens
+import app.music.domain.AppLanguage
+import app.music.domain.AppThemeMode
 import app.music.domain.ProxyConfig
 import app.music.domain.ProxyConfigProvider
 import app.music.domain.ProxyType
@@ -60,6 +62,23 @@ class SettingsSessionStore(
         proxyConfigProvider?.updateProxyConfig(normalized)
     }
 
+    override fun language(): AppLanguage =
+        AppLanguage.fromStorage(storage.getString(KEY_LANGUAGE))
+
+    override fun setLanguage(language: AppLanguage) {
+        storage.putString(KEY_LANGUAGE, language.storageValue)
+    }
+
+    override fun themeMode(): AppThemeMode {
+        val stored = storage.getString(KEY_THEME_MODE, AppThemeMode.SYSTEM.name)
+        return runCatching { AppThemeMode.valueOf(stored ?: AppThemeMode.SYSTEM.name) }
+            .getOrDefault(AppThemeMode.SYSTEM)
+    }
+
+    override fun setThemeMode(mode: AppThemeMode) {
+        storage.putString(KEY_THEME_MODE, mode.name)
+    }
+
     fun accessToken(): String? =
         storage.getString(KEY_ACCESS_TOKEN)?.takeIf(String::isNotBlank)
 
@@ -111,6 +130,8 @@ class SettingsSessionStore(
         private const val KEY_PROXY_PORT = "settings.proxy.port"
         private const val KEY_PROXY_USERNAME = "settings.proxy.username"
         private const val KEY_PROXY_PASSWORD = "settings.proxy.password"
+        private const val KEY_LANGUAGE = "settings.language"
+        private const val KEY_THEME_MODE = "settings.theme_mode"
 
         fun normalizeServerUrl(raw: String?): String {
             val trimmed = raw?.trim().orEmpty()

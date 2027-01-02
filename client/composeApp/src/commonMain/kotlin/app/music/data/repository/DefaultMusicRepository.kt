@@ -5,7 +5,9 @@ import app.music.data.api.TrackResolveRequestDto
 import app.music.data.api.toDomain
 import app.music.data.api.toDto
 import app.music.data.local.EventQueue
+import app.music.data.local.InMemoryTrackBlacklist
 import app.music.data.local.LikedTracksCache
+import app.music.data.local.TrackBlacklist
 import app.music.data.sync.EventSyncManager
 import app.music.domain.ApiException
 import app.music.domain.LibraryPage
@@ -17,6 +19,8 @@ import app.music.domain.Playlist
 import app.music.domain.RecommendationWave
 import app.music.domain.RelatedTrack
 import app.music.domain.Track
+import app.music.domain.newRecommendationSessionId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,9 +31,13 @@ class DefaultMusicRepository(
     private val eventQueue: EventQueue,
     private val eventSyncManager: EventSyncManager,
     private val databaseDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val trackBlacklist: TrackBlacklist = InMemoryTrackBlacklist(),
 ) : MusicRepository {
 
     override suspend fun resolveAndSync(track: Track): Track {
+        if (isTrackBlocked(track)) {
+            throw blockedTrackException()
+        }
         val source = track.sources.firstOrNull { it.provider == PROVIDER_YT_MUSIC }
             ?: track.sources.firstOrNull()
             ?: throw ApiException(
@@ -49,10 +57,14 @@ class DefaultMusicRepository(
                 coverUrl = track.coverUrl,
             ),
         )
-        return track.copy(
+        val resolved = track.copy(
             id = response.trackId,
             sources = listOf(source),
         )
+        if (isTrackBlocked(resolved)) {
+            throw blockedTrackException()
+        }
+        return resolved
     }
 
     override suspend fun searchTracks(query: String): List<Track> {
@@ -131,6 +143,9 @@ class DefaultMusicRepository(
         if (reaction != 1) {
             withContext(databaseDispatcher) {
                 likedTracksCache.deleteById(trackId)
+                if (reaction == -1) {
+                    trackBlacklist.addTrackId(trackId)
+                }
             }
         }
     }
@@ -144,8 +159,77 @@ class DefaultMusicRepository(
     override suspend fun flushPendingEvents(): Int =
         eventSyncManager.flushWithRetry()
 
-    override suspend fun recommendationWave(limit: Int): RecommendationWave =
-        api.recommendationWave(limit).toDomain()
+    override suspend fun isTrackBlocked(track: Track): Boolean =
+        withContext(databaseDispatcher) {
+            trackBlacklist.isBlocked(track)
+        }
+
+    override suspend fun recordDislike(track: Track) {
+        withContext(databaseDispatcher) {
+            trackBlacklist.blockTrack(track)
+        }
+    }
+
+    override suspend fun banArtist(artistId: String) {
+        val normalized = artistId.trim()
+        if (normalized.isEmpty()) {
+            throw ApiException(
+                statusCode = 400,
+                errorCode = "VALIDATION_ERROR",
+                message = "Artist id must not be blank",
+            )
+        }
+        api.banArtist(normalized)
+        withContext(databaseDispatcher) {
+            trackBlacklist.blockArtist(normalized)
+        }
+    }
+
+    override suspend fun recommendationWave(limit: Int): RecommendationWave {
+        flushBeforeWaveSafely()
+        val wave = api.recommendationWave(limit).toDomain()
+        return withContext(databaseDispatcher) {
+            wave.copy(
+                items = wave.items.filterNot { item ->
+                    trackBlacklist.isBlocked(item.track)
+                },
+            )
+        }
+    }
+
+    override suspend fun recommendationWave(
+        limit: Int,
+        sessionId: String?,
+    ): RecommendationWave {
+        flushBeforeWaveSafely()
+        val wave = api.recommendationWave(
+            limit,
+            sessionId?.takeIf { it.isNotBlank() } ?: newRecommendationSessionId(),
+        ).toDomain()
+        return withContext(databaseDispatcher) {
+            wave.copy(
+                items = wave.items.filterNot { item ->
+                    trackBlacklist.isBlocked(item.track)
+                },
+            )
+        }
+    }
+
+    private suspend fun flushBeforeWaveSafely() {
+        try {
+            eventSyncManager.flushWithRetry()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            // A telemetry outage must not prevent building a fresh wave.
+        }
+    }
+
+    private fun blockedTrackException(): ApiException = ApiException(
+        statusCode = 403,
+        errorCode = "TRACK_BLOCKED",
+        message = "Track is blocked by the local blacklist",
+    )
 
     override suspend fun submitRelatedTracks(trackId: String, items: List<RelatedTrack>) {
         if (trackId.isBlank()) {

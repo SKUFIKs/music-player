@@ -2,7 +2,7 @@ package youtube
 
 import "testing"
 
-func TestSelectBestAudioFormatPrefersPreferredCodecAndBitrateRange(t *testing.T) {
+func TestSelectBestAudioFormatPrefersAACThenBitrateRange(t *testing.T) {
 	formats := []playerFormat{
 		{Itag: 140, URL: "https://gv/m4a-128", MimeType: `audio/mp4; codecs="mp4a.40.2"`, Bitrate: 128},
 		{Itag: 251, URL: "https://gv/opus-160", MimeType: `audio/webm; codecs="opus"`, Bitrate: 160},
@@ -14,8 +14,8 @@ func TestSelectBestAudioFormatPrefersPreferredCodecAndBitrateRange(t *testing.T)
 	if !ok {
 		t.Fatal("selectBestAudioFormat() found no stream")
 	}
-	if selected.Itag != 251 {
-		t.Fatalf("selected itag = %d, want 251 (opus 160)", selected.Itag)
+	if selected.Itag != 140 {
+		t.Fatalf("selected itag = %d, want 140 (aac 128)", selected.Itag)
 	}
 }
 
@@ -40,10 +40,32 @@ func TestSelectBestAudioFormatNormalizesBitsPerSecondBitrates(t *testing.T) {
 	if !ok {
 		t.Fatal("selectBestAudioFormat() found no stream")
 	}
-	if selected.Itag != 251 {
-		t.Fatalf("selected itag = %d, want 251 (opus ~142 kbps)", selected.Itag)
+	if selected.Itag != 140 {
+		t.Fatalf("selected itag = %d, want 140 (aac ~131 kbps)", selected.Itag)
 	}
 	if got := normalizeBitrateKbps(142256); got != 142 {
 		t.Fatalf("normalizeBitrateKbps(142256) = %d, want 142", got)
+	}
+}
+
+func TestSelectBestAudioFormatFallsBackToOpusWithoutDirectAAC(t *testing.T) {
+	formats := []playerFormat{
+		{Itag: 140, MimeType: `audio/mp4; codecs="mp4a.40.2"`, Bitrate: 128},
+		{Itag: 251, URL: "https://gv/opus-160", MimeType: `audio/webm; codecs="opus"`, Bitrate: 160},
+	}
+	selected, ok := selectBestAudioFormat(formats)
+	if !ok || selected.Itag != 251 {
+		t.Fatalf("selected = %+v ok=%v, want opus fallback itag 251", selected, ok)
+	}
+}
+
+func TestSelectBestAudioFormatPrefersHighBitrateOpusOverLowBitrateAAC(t *testing.T) {
+	formats := []playerFormat{
+		{Itag: 139, URL: "https://gv/m4a-50", MimeType: "audio/mp4", Bitrate: 50600},
+		{Itag: 251, URL: "https://gv/opus-142", MimeType: "audio/webm", Bitrate: 142256},
+	}
+	selected, ok := selectBestAudioFormat(formats)
+	if !ok || selected.Itag != 251 {
+		t.Fatalf("selected = %+v ok=%v, want opus itag 251", selected, ok)
 	}
 }

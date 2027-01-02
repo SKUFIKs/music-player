@@ -13,6 +13,9 @@ import (
 const (
 	authRequestsPerMinute = 30
 	authRateBurst         = 30
+
+	relatedRequestsPerMinute = 30
+	relatedRateBurst         = 30
 )
 
 type rateBucket struct {

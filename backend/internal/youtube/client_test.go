@@ -184,16 +184,16 @@ func TestResolveAudioStreamSelectsPreferredFormatAndCaches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveAudioStream() error = %v", err)
 	}
-	if stream.Itag != 251 || stream.Bitrate != 160 || stream.MimeType != `audio/webm; codecs="opus"` {
-		t.Fatalf("stream = %+v, want opus 160 itag 251", stream)
+	if stream.Itag != 140 || stream.Bitrate != 128 || stream.MimeType != `audio/mp4; codecs="mp4a.40.2"` {
+		t.Fatalf("stream = %+v, want aac 128 itag 140", stream)
 	}
-	if stream.URL != server.URL+"/media/opus" || stream.ContentLength != 200 {
+	if stream.URL != server.URL+"/media/m4a" || stream.ContentLength != 100 {
 		t.Fatalf("stream url/contentLength = %q/%d", stream.URL, stream.ContentLength)
 	}
 
 	contextMap, _ := captured["context"].(map[string]any)
 	clientMap, _ := contextMap["client"].(map[string]any)
-	if clientMap["clientName"] != "IOS" || clientMap["clientVersion"] != "20.10.4" ||
+	if clientMap["clientName"] != "IOS_PRODUCER" || clientMap["clientVersion"] != "0.147.945" ||
 		clientMap["hl"] != "en" || clientMap["gl"] != "US" {
 		t.Errorf("player client context = %+v", clientMap)
 	}
@@ -512,7 +512,7 @@ func TestOpenAudioStreamRetriesTransientResolveFailure(t *testing.T) {
 	var playerCalls atomic.Int32
 	playerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := playerCalls.Add(1)
-		if call <= 2 {
+		if call <= 3 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
@@ -540,8 +540,8 @@ func TestOpenAudioStreamRetriesTransientResolveFailure(t *testing.T) {
 		t.Fatalf("OpenAudioStream() error = %v", err)
 	}
 	_ = stream.Body.Close()
-	if playerCalls.Load() != 3 {
-		t.Fatalf("player calls = %d, want 3", playerCalls.Load())
+	if playerCalls.Load() != 4 {
+		t.Fatalf("player calls = %d, want 4 (3 profiles failed, then recovery)", playerCalls.Load())
 	}
 	if metrics.value() != 1 {
 		t.Fatalf("resolve errors = %d, want 1 after one failed resolve round", metrics.value())
@@ -574,8 +574,8 @@ func TestResolveAudioStreamReportsPlayabilityError(t *testing.T) {
 	}
 }
 
-func TestResolveAudioStreamFallsBackToAndroidVRWhenIOSIsBlocked(t *testing.T) {
-	var androidCalls, iosCalls atomic.Int32
+func TestResolveAudioStreamFallsBackToAndroidVRWhenIOSClientsAreBlocked(t *testing.T) {
+	var androidCalls, iosCalls, producerCalls atomic.Int32
 	var baseURL string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
@@ -590,6 +590,9 @@ func TestResolveAudioStreamFallsBackToAndroidVRWhenIOSIsBlocked(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch payload.Context.Client.ClientName {
+		case "IOS_PRODUCER":
+			producerCalls.Add(1)
+			_, _ = io.WriteString(w, `{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}`)
 		case "IOS":
 			iosCalls.Add(1)
 			_, _ = io.WriteString(w, `{"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}`)
@@ -622,11 +625,16 @@ func TestResolveAudioStreamFallsBackToAndroidVRWhenIOSIsBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveAudioStream() error = %v", err)
 	}
-	if androidCalls.Load() != 1 || iosCalls.Load() != 1 {
-		t.Fatalf("player calls android/ios = %d/%d, want 1/1", androidCalls.Load(), iosCalls.Load())
+	if androidCalls.Load() != 1 || iosCalls.Load() != 1 || producerCalls.Load() != 1 {
+		t.Fatalf(
+			"player calls android/ios/producer = %d/%d/%d, want 1/1/1",
+			androidCalls.Load(),
+			iosCalls.Load(),
+			producerCalls.Load(),
+		)
 	}
-	if stream.Itag != 251 || stream.URL != server.URL+"/media/opus" {
-		t.Fatalf("stream = %+v, want ANDROID_VR opus itag 251", stream)
+	if stream.Itag != 140 || stream.URL != server.URL+"/media/m4a" {
+		t.Fatalf("stream = %+v, want ANDROID_VR aac itag 140", stream)
 	}
 	if metrics.value() != 0 {
 		t.Fatalf("resolve errors = %d, want 0 after ANDROID_VR fallback success", metrics.value())
@@ -636,7 +644,7 @@ func TestResolveAudioStreamFallsBackToAndroidVRWhenIOSIsBlocked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cached ResolveAudioStream() error = %v", err)
 	}
-	if stream2.URL != stream.URL || iosCalls.Load() != 1 {
+	if stream2.URL != stream.URL || producerCalls.Load() != 1 || iosCalls.Load() != 1 {
 		t.Fatalf("cache did not reuse ANDROID_VR stream: %+v", stream2)
 	}
 }

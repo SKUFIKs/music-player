@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import app.music.ui.AppUiState
 import app.music.ui.AppViewModel
 import app.music.ui.AuthMode
+import app.music.ui.LocalAppStrings
 import app.music.ui.components.ConnectionSettingsCard
 import app.music.ui.components.InlineNoticeBanner
 
@@ -52,6 +53,7 @@ fun AuthScreen(
     uiState: AppUiState,
     viewModel: AppViewModel,
 ) {
+    val strings = LocalAppStrings.current
     val form = uiState.authForm
     val focusManager = LocalFocusManager.current
     val scrollState = rememberScrollState()
@@ -96,9 +98,9 @@ fun AuthScreen(
         Spacer(Modifier.height(6.dp))
         Text(
             text = if (isRegister) {
-                "Создайте аккаунт по коду приглашения"
+                strings.auth.registerSubtitle
             } else {
-                "Войдите, чтобы слушать любимую музыку"
+                strings.auth.loginSubtitle
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -124,7 +126,13 @@ fun AuthScreen(
                     onClick = { viewModel.onAuthModeChange(mode) },
                     enabled = !form.isSubmitting,
                     label = {
-                        Text(if (mode == AuthMode.LOGIN) "Вход" else "Регистрация")
+                        Text(
+                            if (mode == AuthMode.LOGIN) {
+                                strings.auth.loginTab
+                            } else {
+                                strings.auth.registerTab
+                            },
+                        )
                     },
                     modifier = Modifier.weight(1f),
                 )
@@ -138,7 +146,7 @@ fun AuthScreen(
             modifier = Modifier.fillMaxWidth(),
             enabled = !form.isSubmitting,
             singleLine = true,
-            label = { Text("Имя пользователя") },
+            label = { Text(strings.auth.usernameLabel) },
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
         )
         Spacer(Modifier.height(10.dp))
@@ -148,7 +156,7 @@ fun AuthScreen(
             modifier = Modifier.fillMaxWidth(),
             enabled = !form.isSubmitting,
             singleLine = true,
-            label = { Text("Пароль") },
+            label = { Text(strings.auth.passwordLabel) },
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Password,
@@ -166,7 +174,7 @@ fun AuthScreen(
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !form.isSubmitting,
                 singleLine = true,
-                label = { Text("Код приглашения") },
+                label = { Text(strings.auth.inviteLabel) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { submit() }),
             )
@@ -196,9 +204,15 @@ fun AuthScreen(
                     color = LocalContentColor.current,
                 )
                 Spacer(Modifier.size(10.dp))
-                Text("Подождите…")
+                Text(strings.auth.submitting)
             } else {
-                Text(if (isRegister) "Зарегистрироваться" else "Войти")
+                Text(
+                    if (isRegister) {
+                        strings.auth.registerButton
+                    } else {
+                        strings.auth.loginButton
+                    },
+                )
             }
         }
 
@@ -214,6 +228,7 @@ fun AuthScreen(
 
 @Composable
 fun SessionCheckingScreen() {
+    val strings = LocalAppStrings.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -227,7 +242,7 @@ fun SessionCheckingScreen() {
         ) {
             CircularProgressIndicator()
             Text(
-                text = "Проверяем сессию…",
+                text = strings.auth.checkingSession,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -241,6 +256,7 @@ fun SessionRestoreErrorScreen(
     onRetry: () -> Unit,
     onLogout: () -> Unit,
 ) {
+    val strings = LocalAppStrings.current
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -260,7 +276,7 @@ fun SessionRestoreErrorScreen(
                 tint = MaterialTheme.colorScheme.error,
             )
             Text(
-                text = "Не удалось проверить сессию",
+                text = strings.auth.checkFailedTitle,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
@@ -276,10 +292,10 @@ fun SessionRestoreErrorScreen(
                 onClick = onRetry,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Повторить")
+                Text(strings.common.retry)
             }
             Text(
-                text = "Также можно выйти и ввести данные сервера заново.",
+                text = strings.auth.checkHint,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -288,7 +304,7 @@ fun SessionRestoreErrorScreen(
                 onClick = onLogout,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("Выйти")
+                Text(strings.auth.logout)
             }
         }
     }

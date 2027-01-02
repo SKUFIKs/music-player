@@ -11,10 +11,12 @@ Multiplatform / Compose Multiplatform и отдельная веб-панель 
 ```
 
 Для администраторов доступны вкладка «Админка» в Android-клиенте и отдельная
-веб-панель: сводка и дневная динамика прослушиваний, распределение событий,
-топ треков, создание одноразовых приглашений и история их использования.
-Серверные эндпоинты — `GET /api/v1/admin/overview` и
-`GET /api/v1/admin/invites` (см. [backend/README.md](backend/README.md#админка)).
+веб-панель по адресу `https://<домен>/admin/`: подробная статистика
+прослушиваний (по дням, часам, трекам, артистам и событиям), качество
+рекомендаций по источникам и трекам, редактирование параметров движка
+рекомендаций, CSV-выгрузка прослушиваний и рекомендаций, а также создание
+одноразовых приглашений и история их использования. См.
+[backend/README.md](backend/README.md#админка).
 
 Документация:
 
@@ -26,6 +28,7 @@ Multiplatform / Compose Multiplatform и отдельная веб-панель 
 - [backend/api/openapi.yaml](backend/api/openapi.yaml) — контракт API;
 - [client/README.md](client/README.md) — сборка Android-клиента и структура модулей;
 - [web-admin/README.md](web-admin/README.md) — запуск, тесты и Docker-сборка веб-панели;
+- [docs/FRONTEND_UI.md](docs/FRONTEND_UI.md) — экраны, сценарии и состояния интерфейсов Android-клиента и веб-админки;
 - [docs/RELEASE.md](docs/RELEASE.md) — CI/CD, Android APK-релизы, подпись, GitHub Environments и правила безопасности.
 
 ## CI/CD и релизы
@@ -48,7 +51,7 @@ docker compose up --build -d
 ```
 
 API будет доступен на `http://localhost:18080`, веб-админка — на
-`http://localhost:18081`, тестовый bootstrap-инвайт — `INV-BOOTSTRAP-TEST`.
+`http://localhost:18081/admin/`, тестовый bootstrap-инвайт — `INV-BOOTSTRAP-TEST`.
 Сборка Android-клиента:
 
 ```powershell

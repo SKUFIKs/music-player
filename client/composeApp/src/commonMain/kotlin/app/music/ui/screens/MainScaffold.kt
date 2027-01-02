@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import app.music.navigation.AppDestination
 import app.music.ui.AppUiState
 import app.music.ui.AppViewModel
+import app.music.ui.LocalAppStrings
 import app.music.ui.components.MiniPlayer
 
 @Composable
@@ -30,6 +31,7 @@ fun MainScaffold(
     uiState: AppUiState,
     viewModel: AppViewModel,
 ) {
+    val strings = LocalAppStrings.current
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -47,16 +49,17 @@ fun MainScaffold(
                     AppDestination.entries
                         .filter { it != AppDestination.ADMIN || uiState.isAdmin }
                         .forEach { destination ->
+                            val label = destinationLabel(destination, strings)
                             NavigationBarItem(
                                 selected = uiState.destination == destination,
                                 onClick = { viewModel.selectDestination(destination) },
                                 icon = {
                                     Icon(
                                         imageVector = destinationIcon(destination),
-                                        contentDescription = destination.title,
+                                        contentDescription = label,
                                     )
                                 },
-                                label = { Text(destination.title) },
+                                label = { Text(label) },
                             )
                         }
                 }
@@ -77,6 +80,17 @@ fun MainScaffold(
             }
         }
     }
+}
+
+private fun destinationLabel(
+    destination: AppDestination,
+    strings: app.music.ui.AppStrings,
+): String = when (destination) {
+    AppDestination.WAVE -> strings.nav.wave
+    AppDestination.SEARCH -> strings.nav.search
+    AppDestination.LIBRARY -> strings.nav.library
+    AppDestination.ADMIN -> strings.nav.admin
+    AppDestination.SETTINGS -> strings.nav.settings
 }
 
 private fun destinationIcon(destination: AppDestination): ImageVector = when (destination) {

@@ -28,6 +28,8 @@ type ServiceConfig struct {
 	DeezerHTTPClient *http.Client
 	Enricher         GraphEnricher
 	ChartProvider    ChartProvider
+	Stage4           Stage4Config
+	SessionStore     *SessionStore
 }
 
 // Service generates waves, persists their impressions, ingests related graph
@@ -41,6 +43,10 @@ type Service struct {
 	engine        *Engine
 	enricher      GraphEnricher
 	chartProvider ChartProvider
+	stage4        Stage4Config
+	sessions      *SessionStore
+	generator     *CandidateGenerator
+	ranker        *TrackRanker
 }
 
 // NewService creates the recommendation service. When DeezerEnabled is true
@@ -66,6 +72,14 @@ func NewService(repo Repository, cfg ServiceConfig) (*Service, error) {
 	if cacheTTL <= 0 {
 		cacheTTL = domain.DefaultRecoCacheTTLDays * 24 * time.Hour
 	}
+	stage4Config := cfg.Stage4.withDefaults()
+	sessions := cfg.SessionStore
+	if sessions == nil {
+		sessions = NewSessionStore(stage4Config.SessionTTL)
+	}
+	if cfg.Now != nil {
+		sessions.SetClock(cfg.Now)
+	}
 
 	enricher := cfg.Enricher
 	chartProvider := cfg.ChartProvider
@@ -85,7 +99,11 @@ func NewService(repo Repository, cfg ServiceConfig) (*Service, error) {
 		}
 		if enricher == nil && client != nil {
 			deezerEnricher := NewDeezerEnricher(client, repo, metrics, logger)
-			deezerEnricher.SetCacheTTL(cacheTTL)
+			enricherTTL := cacheTTL
+			if stage4Config.GraphTTL > 0 && stage4Config.GraphTTL < enricherTTL {
+				enricherTTL = stage4Config.GraphTTL
+			}
+			deezerEnricher.SetCacheTTL(enricherTTL)
 			enricher = deezerEnricher
 		}
 		if chartProvider == nil && client != nil {
@@ -102,6 +120,10 @@ func NewService(repo Repository, cfg ServiceConfig) (*Service, error) {
 		engine:        NewEngine(),
 		enricher:      enricher,
 		chartProvider: chartProvider,
+		stage4:        stage4Config,
+		sessions:      sessions,
+		generator:     NewCandidateGenerator(stage4Config),
+		ranker:        NewTrackRanker(stage4Config),
 	}, nil
 }
 
@@ -126,6 +148,11 @@ func (s *Service) GenerateWave(
 	}()
 
 	now := s.now().UTC()
+	settings, err := s.repo.GetRecommendationSettings(ctx)
+	if err != nil {
+		return domain.RecommendationWave{}, err
+	}
+	settings = effectiveRecoSettings(settings)
 	data, err := s.repo.LoadDataset(ctx, userID, now)
 	if err != nil {
 		return domain.RecommendationWave{}, err
@@ -148,14 +175,21 @@ func (s *Service) GenerateWave(
 		}
 	}
 
-	profile := BuildTasteProfile(data)
-	plan := s.engine.Build(data, profile, limit, s.cacheTTL, nil)
+	profile := BuildTasteProfileWithSettings(data, settings)
+	plan := s.engine.BuildWithSettings(data, profile, limit, s.cacheTTL, nil, settings)
 	if plan.ColdStart && len(plan.Items) == 0 && s.chartProvider != nil {
 		chartTracks, chartErr := s.chartProvider.ChartTracks(ctx)
 		if chartErr != nil {
 			s.logger.Warn("recommendation chart fallback skipped")
 		} else if len(chartTracks) > 0 {
-			plan = s.engine.Build(data, profile, limit, s.cacheTTL, chartTracks)
+			plan = s.engine.BuildWithSettings(
+				data,
+				profile,
+				limit,
+				s.cacheTTL,
+				chartTracks,
+				settings,
+			)
 		}
 	}
 
@@ -280,4 +314,41 @@ func (s *Service) Stats(ctx context.Context, days int) (domain.RecoStats, error)
 		return domain.RecoStats{}, err
 	}
 	return s.repo.RecommendationStats(ctx, days, s.now().UTC())
+}
+
+// Settings returns the persisted runtime recommendation settings, or defaults
+// when the repository has not populated a row yet.
+func (s *Service) Settings(ctx context.Context) (domain.RecommendationSettings, error) {
+	settings, err := s.repo.GetRecommendationSettings(ctx)
+	if err != nil {
+		return domain.RecommendationSettings{}, err
+	}
+	if settings.IsZero() {
+		return domain.DefaultRecommendationSettings(), nil
+	}
+	return settings, nil
+}
+
+// UpdateSettings validates and persists runtime recommendation settings.
+func (s *Service) UpdateSettings(
+	ctx context.Context,
+	settings domain.RecommendationSettings,
+	updatedBy uuid.UUID,
+) (domain.RecommendationSettings, error) {
+	if err := settings.Validate(); err != nil {
+		return domain.RecommendationSettings{}, err
+	}
+	updated, err := s.repo.UpdateRecommendationSettings(
+		ctx,
+		settings,
+		updatedBy,
+		s.now().UTC(),
+	)
+	if err != nil {
+		return domain.RecommendationSettings{}, err
+	}
+	if updated.IsZero() {
+		updated = settings
+	}
+	return updated, nil
 }

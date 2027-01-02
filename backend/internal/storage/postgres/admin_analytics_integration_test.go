@@ -202,6 +202,7 @@ func TestIntegrationAdminOverviewAnalytics(t *testing.T) {
 		{domain.EventRepeat, 1, 1.0 / 8.0},
 		{domain.EventLike, 1, 1.0 / 8.0},
 		{domain.EventDislike, 1, 1.0 / 8.0},
+		{domain.EventAddToPlaylist, 0, 0},
 	}
 	if len(overview.EventTypes) != len(wantEventTypes) {
 		t.Fatalf("EventTypes length = %d, want %d", len(overview.EventTypes), len(wantEventTypes))
@@ -284,8 +285,8 @@ func TestIntegrationAdminOverviewAnalytics(t *testing.T) {
 	if len(empty.Daily) != 1 || empty.Daily[0] != (domain.AdminDailyStat{Date: "2026-01-01"}) {
 		t.Errorf("empty period daily = %+v", empty.Daily)
 	}
-	if len(empty.EventTypes) != 5 {
-		t.Fatalf("empty period event types length = %d, want 5", len(empty.EventTypes))
+	if len(empty.EventTypes) != 6 {
+		t.Fatalf("empty period event types length = %d, want 6", len(empty.EventTypes))
 	}
 	for _, item := range empty.EventTypes {
 		if item.Count != 0 || item.Share != 0 {
@@ -487,5 +488,126 @@ func assertInviteCodes(t *testing.T, items []domain.AdminInviteItem, want []stri
 		if items[i].Code != wantCode {
 			t.Errorf("items[%d].Code = %s, want %s", i, items[i].Code, wantCode)
 		}
+	}
+}
+
+func TestIntegrationAdminListeningEventsAndExports(t *testing.T) {
+	db := newTestDB(t)
+	ctx := testContext(t)
+
+	now := time.Date(2026, 12, 25, 15, 30, 0, 0, time.UTC)
+	alice := adminInsertUser(t, ctx, db, "alice", domain.RoleUser, now.Add(-48*time.Hour))
+	bob := adminInsertUser(t, ctx, db, "bob", domain.RoleUser, now.Add(-48*time.Hour))
+	track1 := adminInsertTrack(t, ctx, db, "100% Artist", "Hit", 200)
+	track2 := adminInsertTrack(t, ctx, db, "Other_Artist", "Song", 100)
+
+	recommendationID := mustUUIDv7(t)
+	batchID := mustUUIDv7(t)
+	_, err := db.pool.Exec(ctx, `
+		INSERT INTO recommendation_impressions (
+			id, batch_id, user_id, track_id, artist, title,
+			source_bucket, graph_provider, rank_position, predicted_score, shown_at
+		)
+		VALUES ($1, $2, $3, $4, '100% Artist', 'Hit', 'familiar', 'none', 1, 0.75, $5)
+	`, recommendationID, batchID, alice, track1, now.Add(-time.Hour))
+	if err != nil {
+		t.Fatalf("insert recommendation impression: %v", err)
+	}
+
+	adminInsertEvent(t, ctx, db, alice, track1, domain.EventPlayComplete, 100, now.Add(-50*time.Minute))
+	adminInsertEvent(t, ctx, db, bob, track2, domain.EventSkip, 15, now.Add(-40*time.Minute))
+	if _, err := db.pool.Exec(ctx, `
+		INSERT INTO listening_events (
+			user_id, track_id, event_type, listen_percent, created_at, recommendation_id
+		)
+		VALUES ($1, $2, 'play_complete', 100, $3, $4)
+	`, alice, track1, now.Add(-30*time.Minute), recommendationID); err != nil {
+		t.Fatalf("insert attributed event: %v", err)
+	}
+
+	page, err := db.store.AdminListeningEvents(ctx, domain.AdminListeningEventFilter{
+		Days:   3,
+		Limit:  2,
+		Offset: 0,
+	}, now)
+	if err != nil {
+		t.Fatalf("AdminListeningEvents() error = %v", err)
+	}
+	if page.Total != 3 || len(page.Items) != 2 || page.Limit != 2 || page.Offset != 0 {
+		t.Fatalf("page = %+v, want total 3 and 2 newest items", page)
+	}
+	if page.Items[0].Username != "alice" || page.Items[0].RecommendationID == nil ||
+		*page.Items[0].RecommendationID != recommendationID {
+		t.Errorf("newest event = %+v", page.Items[0])
+	}
+	if page.Items[1].Username != "bob" || page.Items[1].EventType != domain.EventSkip {
+		t.Errorf("second event = %+v", page.Items[1])
+	}
+
+	filtered, err := db.store.AdminListeningEvents(ctx, domain.AdminListeningEventFilter{
+		Days:      3,
+		Limit:     10,
+		EventType: string(domain.EventSkip),
+	}, now)
+	if err != nil {
+		t.Fatalf("filtered AdminListeningEvents() error = %v", err)
+	}
+	if filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].Username != "bob" {
+		t.Errorf("event_type filter = %+v", filtered)
+	}
+
+	searched, err := db.store.AdminListeningEvents(ctx, domain.AdminListeningEventFilter{
+		Days:   3,
+		Limit:  10,
+		Search: "100%",
+	}, now)
+	if err != nil {
+		t.Fatalf("searched AdminListeningEvents() error = %v", err)
+	}
+	if searched.Total != 2 {
+		t.Errorf("literal %% search total = %d, want 2", searched.Total)
+	}
+
+	var listeningRows []domain.AdminListeningExportRow
+	if err := db.store.StreamAdminListeningExport(
+		ctx,
+		3,
+		now,
+		func(row domain.AdminListeningExportRow) error {
+			listeningRows = append(listeningRows, row)
+			return nil
+		},
+	); err != nil {
+		t.Fatalf("StreamAdminListeningExport() error = %v", err)
+	}
+	if len(listeningRows) != 3 {
+		t.Fatalf("listening export rows = %d, want 3", len(listeningRows))
+	}
+	if listeningRows[0].EventID == 0 || listeningRows[0].RecommendationID == nil {
+		t.Errorf("listening export first row = %+v", listeningRows[0])
+	}
+
+	var recoRows []domain.AdminRecommendationExportRow
+	if err := db.store.StreamAdminRecommendationExport(
+		ctx,
+		3,
+		now,
+		func(row domain.AdminRecommendationExportRow) error {
+			recoRows = append(recoRows, row)
+			return nil
+		},
+	); err != nil {
+		t.Fatalf("StreamAdminRecommendationExport() error = %v", err)
+	}
+	if len(recoRows) != 1 {
+		t.Fatalf("recommendation export rows = %d, want 1", len(recoRows))
+	}
+	row := recoRows[0]
+	if row.RecommendationID != recommendationID || row.Username != "alice" ||
+		row.TrackID == nil || *row.TrackID != track1 ||
+		row.SourceBucket != domain.RecoBucketFamiliar ||
+		row.GraphProvider != domain.RecoProviderNone ||
+		row.PlayComplete != 1 || row.Skips != 0 || row.Likes != 0 || row.Dislikes != 0 {
+		t.Errorf("recommendation export row = %+v", row)
 	}
 }

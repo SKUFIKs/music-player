@@ -6,6 +6,8 @@ Prometheus. Реализованы задачи Этапа 1 из
 [SPEC_STAGE_2.md](docs/SPEC_STAGE_2.md) и Этап 3 из
 [stage_3_recommendations_telemetry_playlists_specification.md](docs/stage_3_recommendations_telemetry_playlists_specification.md);
 контракт API описан в [api/openapi.yaml](api/openapi.yaml).
+Подробное описание рекомендательной системы:
+[docs/recommendation_system.md](docs/recommendation_system.md).
 
 ## Что реализовано
 
@@ -21,14 +23,19 @@ Prometheus. Реализованы задачи Этапа 1 из
 - собственный рекомендательный движок «Моя волна»: time decay, social
   Jaccard, co-occurrence, Deezer Public API, краудсорсинг `yt_related`,
   бакеты 40/30/20/10, cold start, anti-clump, impressions и admin-статистика;
+- Stage 4 session wave: `GET /api/v1/wave/next` с интерактивной сессией,
+  пулом кандидатов 50/30/20, ранжированием genre/artist/similarity,
+  session-штрафами и бустами, сохраняемым профилем вкуса и жёсткими
+  дизлайками треков/артистов;
 - личные и совместные плейлисты с правами доступа, позициями и источниками
   треков;
 - синхронизированные тексты LRCLIB с кэшем в PostgreSQL и опциональным
   `EXTERNAL_API_PROXY`;
-- админ-аналитика прослушиваний (`GET /api/v1/admin/overview`) и управление
-  приглашениями с пагинацией и статусами (`GET /api/v1/admin/invites`);
+- подробная админ-аналитика прослушиваний и рекомендаций, журнал событий,
+  CSV-экспорт, редактируемые runtime-настройки движка рекомендаций и
+  управление приглашениями;
 - отдельная веб-админка `web-admin/` (React + TypeScript + Vite), раздаваемая
-  Nginx в Compose на `http://localhost:18081` с проксированием `/api/`;
+  Nginx в Compose на `http://localhost:18081/admin/` с проксированием `/api/`;
 - серверный InnerTube-клиент YouTube Music: поиск `music_songs` (WEB_REMIX),
   резолв прогрессивного аудиопотока (ANDROID_VR с fallback на IOS, если
   YouTube отвечает на ANDROID_VR проверкой `LOGIN_REQUIRED`), in-memory кэш URL
@@ -94,6 +101,13 @@ Prometheus. Реализованы задачи Этапа 1 из
 | `YOUTUBE_PROXY_URL` | нет | — | HTTP/HTTPS proxy для InnerTube и googlevideo.com (пусто — напрямую) |
 | `RECO_DEEZER_ENABLED` | нет | `true` | Обогащение рекомендаций через Deezer |
 | `RECO_CACHE_TTL_DAYS` | нет | `14` | TTL кэша графа рекомендаций |
+| `RECO_DECAY_LAMBDA` | нет | `0.02` | Time decay профиля Stage 4 |
+| `RECO_IMPRESSION_COOLDOWN_HOURS` | нет | `24` | Окно cooldown для недавно показанных рекомендаций |
+| `RECO_SESSION_TTL` | нет | `12h` | TTL in-memory сессии волны |
+| `RECO_PROFILE_REFRESH_INTERVAL` | нет | `1h` | Период фонового пересчёта профилей |
+| `RECO_WAVE_POOL_SIZE` | нет | `200` | Размер пула кандидатов |
+| `RECO_GENRE_WEIGHT` / `RECO_ARTIST_WEIGHT` / `RECO_SIMILARITY_WEIGHT` | нет | `0.4 / 0.3 / 0.3` | Веса ранжирования |
+| `RECO_JITTER_FRACTION` | нет | `0.08` | Амплитуда jitter |
 
 Пример значений находится в `.env.example`. Приложение не загружает `.env`
 автоматически: переменные нужно экспортировать в окружение или передать через
@@ -206,16 +220,22 @@ npx @redocly/cli@latest lint api/openapi.yaml
 | `POST /api/v1/auth/login` | логин/пароль | Вход |
 | `POST /api/v1/auth/refresh` | refresh-токен | Ротация пары токенов |
 | `POST /api/v1/invites` | Bearer, `admin` | Создание инвайта |
-| `GET /api/v1/admin/overview?days=30` | Bearer, `admin` | Сводка прослушиваний, daily-разбивка, типы событий и топ треков |
+| `GET /api/v1/admin/overview?days=30` | Bearer, `admin` | Сводка прослушиваний, daily/hourly-разбивка, типы событий, топ треков и артистов |
+| `GET /api/v1/admin/listening/events?days=30&limit=25&offset=0` | Bearer, `admin` | Журнал событий прослушивания с фильтрами и поиском |
+| `GET /api/v1/admin/listening/export?days=30&format=csv` | Bearer, `admin` | CSV-выгрузка событий прослушивания |
 | `GET /api/v1/admin/invites?limit=20&offset=0` | Bearer, `admin` | Список приглашений со статусами и пагинацией |
 | `POST /api/v1/tracks/resolve-sync` | Bearer | Идемпотентный resolve трека |
 | `PUT /api/v1/tracks/{id}/reaction` | Bearer | Лайк, дизлайк или удаление реакции |
-| `POST /api/v1/events` | Bearer | Пакетная загрузка событий |
+| `POST /api/v1/events` | Bearer | Пакетная загрузка событий, включая `soft_skip` и `dislike` |
+| `POST /api/v1/dislikes/artist/{artist_id}` | Bearer | Пожизненный бан артиста |
 | `GET /api/v1/me` | Bearer | Профиль текущего пользователя |
 | `GET /api/v1/library/likes` | Bearer | Лайкнутые треки с пагинацией и источниками |
 | `GET /api/v1/recommendations/wave` | Bearer | Персональная пачка «Моей волны» |
-| `POST /api/v1/tracks/{id}/related` | Bearer | Приём краудсорсинговых relatedItems |
-| `GET /api/v1/admin/recommendations/stats` | Bearer, `admin` | Метрики качества рекомендаций |
+| `GET /api/v1/wave/next?session_id=...` | Bearer | Stage 4 пачка волны в рамках сессии |
+| `POST /api/v1/tracks/{id}/related` | Bearer | Приём краудсорсинговых relatedItems (30 запросов/мин на пользователя) |
+| `GET /api/v1/admin/recommendations/stats?days=30` | Bearer, `admin` | Подробные метрики качества рекомендаций |
+| `GET/PUT /api/v1/admin/recommendations/settings` | Bearer, `admin` | Чтение и изменение runtime-настроек рекомендаций |
+| `GET /api/v1/admin/recommendations/export?days=30&format=csv` | Bearer, `admin` | CSV-выгрузка показов и исходов рекомендаций |
 | `GET/POST /api/v1/playlists` | Bearer | Свои и доступные совместные плейлисты |
 | `GET/PATCH/DELETE /api/v1/playlists/{id}` | Bearer | Детали, изменение и удаление плейлиста |
 | `POST /api/v1/playlists/{id}/tracks` | Bearer | Добавление трека в плейлист |
@@ -230,26 +250,59 @@ npx @redocly/cli@latest lint api/openapi.yaml
 `{"error":{"code":"...","message":"..."}}`; полный перечень кодов и схем — в
 `api/openapi.yaml`.
 
+- `POST /api/v1/events` принимает `soft_skip` наряду с остальными типами
+  событий; `dislike` синхронно добавляет трек (`track_id`, `song_key`,
+  `external_id`) в `user_dislikes`, а три разных дизлайка одного артиста
+  включают пожизненный бан артиста.
+- `POST /api/v1/dislikes/artist/{artist_id}` доступен любому авторизованному
+  пользователю и идемпотентно добавляет явный бан артиста.
+- `POST /api/v1/tracks/{id}/related` доступен любому авторизованному
+  пользователю; лимит — 30 запросов в минуту на пользователя, при превышении
+  возвращается `429 RATE_LIMITED` с заголовком `Retry-After`.
+- `RECO_IMPRESSION_COOLDOWN_HOURS` задаёт окно исключения недавно показанных
+  рекомендаций (по умолчанию 24 часа), `RECO_SESSION_TTL` — TTL live-сессии
+  (по умолчанию 12 часов).
+
 ### Админка
 
 - `GET /api/v1/admin/overview?days=30` — агрегаты за `days` календарных
   UTC-дней, включая сегодня: пользователи, события, `completion_rate`,
   `skip_rate`, оценка минут прослушивания по `duration_sec * listen_percent`,
-  дневная разбивка (включая дни без событий), все 5 типов событий и до 10
-  популярных треков. `days` — целое 1..365 (по умолчанию 30).
+  дневная и почасовая разбивка (включая пустые интервалы), все типы событий,
+  до 10 популярных треков и до 10 артистов. `days` — целое 1..365 (по
+  умолчанию 30).
+- `GET /api/v1/admin/listening/events?days=30&limit=25&offset=0&event_type=&search=`
+  — страница сырых событий прослушивания: `limit` 1..100, `offset >= 0`,
+  `event_type` — один из типов событий, `search` до 100 символов ищет по
+  логину, артисту и названию трека.
+- `GET /api/v1/admin/listening/export?days=30&format=csv` — потоковая CSV-выгрузка
+  событий прослушивания за период (новые сначала).
 - `GET /api/v1/admin/invites?limit=20&offset=0` — приглашения по убыванию
   `created_at` и `code`; статус `used`, `expired` (`expires_at <= now`) или
   `active`. `limit` — 1..100, `offset` — от 0.
+- `GET /api/v1/admin/recommendations/stats?days=30` — сводка по показам и
+  исходам, дневная динамика, разрезы `source_bucket`/`graph_provider` и
+  топ-10 рекомендуемых треков (сохраняется совместимое поле `groups`).
+- `GET /api/v1/admin/recommendations/settings` и `PUT` с полным JSON-объектом
+  параметров — чтение и изменение весов bucket'ов, `decay_lambda`,
+  горизонта профиля, временных окон, штрафа за пропуски, cold start и
+  anti-clump. Настройки хранятся в таблице `recommendation_settings` и
+  применяются к последующим выдачам «Моей волны».
+- `GET /api/v1/admin/recommendations/export?days=30&format=csv` — потоковая
+  CSV-выгрузка показов рекомендаций с агрегированными исходами по каждому
+  показу.
 
-Оба эндпоинта требуют Bearer-токен роли `admin` (401 без токена, 403 для
-`user`, 400 при неверных query-параметрах).
+Все перечисленные эндпоинты требуют Bearer-токен роли `admin` (401 без токена,
+403 для `user`, 400 при неверных query-параметрах или теле запроса).
 
 ### Веб-админка
 
 Отдельная SPA-панель находится в [`../web-admin`](../web-admin/README.md):
 React 19, TypeScript, Vite 8. В Compose она поднимается сервисом `web-admin`
-на `http://localhost:18081`; Nginx раздаёт статику и проксирует `/api/` и
-`/health/` на `api:8080`, поэтому CORS не требуется. Для разработки:
+на `http://localhost:18081/admin/` (корень перенаправляет на `/admin/`); в
+production внешний Nginx проксирует `<домен>/admin/` на этот сервис. Nginx
+раздаёт статику из `/admin/` и проксирует `/api/` и `/health/` на `api:8080`,
+поэтому CORS не требуется. Для разработки:
 
 ```powershell
 cd ..\web-admin
@@ -258,7 +311,8 @@ npm run dev
 ```
 
 Vite проксирует API на `http://127.0.0.1:18080` (переопределяется
-`VITE_PROXY_TARGET`). Проверки панели: `npm run typecheck`, `npm test`,
+`VITE_PROXY_TARGET`), а dev-сервер открывается на
+`http://localhost:5173/admin/`. Проверки панели: `npm run typecheck`, `npm test`,
 `npm run build`. Подробности — в `web-admin/README.md`.
 
 На отдельном порту `METRICS_ADDR` доступны `http_requests_total`,

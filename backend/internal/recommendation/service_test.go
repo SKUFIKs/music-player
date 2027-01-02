@@ -49,6 +49,17 @@ type fakeRepository struct {
 	statsDays  int
 	statsNow   time.Time
 	statsErr   error
+
+	settings         domain.RecommendationSettings
+	settingsErr      error
+	updateSettingsFn func(
+		domain.RecommendationSettings,
+		uuid.UUID,
+		time.Time,
+	) (domain.RecommendationSettings, error)
+	updateSettingsCalls int
+	lastUpdatedBy       uuid.UUID
+	lastSettingsNow     time.Time
 }
 
 func (f *fakeRepository) LoadDataset(
@@ -146,6 +157,31 @@ func (f *fakeRepository) RecommendationStats(
 		return domain.RecoStats{}, f.statsErr
 	}
 	return f.stats, nil
+}
+
+func (f *fakeRepository) GetRecommendationSettings(
+	_ context.Context,
+) (domain.RecommendationSettings, error) {
+	if f.settingsErr != nil {
+		return domain.RecommendationSettings{}, f.settingsErr
+	}
+	return f.settings, nil
+}
+
+func (f *fakeRepository) UpdateRecommendationSettings(
+	_ context.Context,
+	settings domain.RecommendationSettings,
+	updatedBy uuid.UUID,
+	updatedAt time.Time,
+) (domain.RecommendationSettings, error) {
+	f.updateSettingsCalls++
+	f.lastSettingsNow = updatedAt
+	f.lastUpdatedBy = updatedBy
+	if f.updateSettingsFn != nil {
+		return f.updateSettingsFn(settings, updatedBy, updatedAt)
+	}
+	f.settings = settings
+	return settings, nil
 }
 
 type fakeEnricher struct {

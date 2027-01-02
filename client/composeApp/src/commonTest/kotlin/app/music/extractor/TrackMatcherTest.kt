@@ -76,4 +76,29 @@ class TrackMatcherTest {
         )
         assertEquals("dracula", best?.primarySource?.externalId)
     }
+
+    @Test
+    fun rejectsSimilarTitleWithDifferentArtistAndSuffix() {
+        val target = Track(artist = "Craspore", title = "Flashbacks", durationSec = 262)
+        assertNull(
+            selectBestTrackMatch(
+                target,
+                listOf(candidate("Flashback", "Cassetter", 262, "wrong-artist")),
+            ),
+        )
+    }
+
+    @Test
+    fun matchesRadioEditWordOrder() {
+        val target = Track(
+            artist = "Feder",
+            title = "Blind (feat. Emmi) (Radio Edit)",
+            durationSec = 194,
+        )
+        val best = selectBestTrackMatch(
+            target,
+            listOf(candidate("Blind [Radio Edit] (feat. Emmi)", "Feder", 194, "feder-video")),
+        )
+        assertEquals("feder-video", best?.primarySource?.externalId)
+    }
 }

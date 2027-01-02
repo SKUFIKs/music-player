@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -33,8 +34,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.music.domain.LikedSongsDownloadState
+import app.music.ui.AppStrings
 import app.music.ui.AppUiState
 import app.music.ui.AppViewModel
+import app.music.ui.LocalAppStrings
 import app.music.ui.components.EmptyPane
 import app.music.ui.components.ErrorPane
 import app.music.ui.components.InlineNoticeBanner
@@ -48,6 +51,7 @@ fun FavoritesScreen(
     viewModel: AppViewModel,
     showTitle: Boolean = true,
 ) {
+    val strings = LocalAppStrings.current
     val favorites = uiState.favorites
     val likedDownload = uiState.downloads.likedSongs
     val currentKey = uiState.playback.currentTrack?.playbackKey
@@ -65,19 +69,21 @@ fun FavoritesScreen(
             Column(modifier = Modifier.weight(1f)) {
                 if (showTitle) {
                     Text(
-                        text = "Избранное",
+                        text = strings.favorites.title,
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                     )
                 }
                 Text(
-                    text = "Треков: ${favorites.total.coerceAtLeast(favorites.items.size)}",
+                    text = strings.favorites.tracksCount(
+                        favorites.total.coerceAtLeast(favorites.items.size),
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (likedDownload.enabled) {
                     Text(
-                        text = likedDownloadStatusText(likedDownload),
+                        text = likedDownloadStatusText(likedDownload, strings),
                         style = MaterialTheme.typography.bodySmall,
                         color = when {
                             likedDownload.errorMessage != null || likedDownload.failed > 0 ->
@@ -93,7 +99,16 @@ fun FavoritesScreen(
                 onClick = viewModel::toggleLikedSongsDownload,
                 enabled = favorites.items.isNotEmpty() || likedDownload.enabled,
             ) {
-                LikedSongsDownloadIcon(likedDownload)
+                LikedSongsDownloadIcon(likedDownload, strings)
+            }
+            IconButton(
+                onClick = viewModel::playFavoritesShuffled,
+                enabled = favorites.items.isNotEmpty(),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Shuffle,
+                    contentDescription = strings.favorites.shuffle,
+                )
             }
             IconButton(
                 onClick = viewModel::refreshFavorites,
@@ -101,7 +116,7 @@ fun FavoritesScreen(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Обновить избранное",
+                    contentDescription = strings.favorites.refresh,
                 )
             }
         }
@@ -113,7 +128,7 @@ fun FavoritesScreen(
         ) {
             when {
                 favorites.items.isEmpty() && (favorites.isLoading || favorites.isRefreshing) -> {
-                    LoadingPane("Загружаем избранное…")
+                    LoadingPane(strings.favorites.loading)
                 }
                 favorites.items.isEmpty() && favorites.error != null -> {
                     Box(
@@ -136,8 +151,8 @@ fun FavoritesScreen(
                     ) {
                         EmptyPane(
                             icon = Icons.Rounded.FavoriteBorder,
-                            title = "Пока пусто",
-                            subtitle = "Поставьте лайк в плеере — трек появится здесь",
+                            title = strings.favorites.emptyTitle,
+                            subtitle = strings.favorites.emptySubtitle,
                             modifier = Modifier.padding(top = 56.dp),
                         )
                     }
@@ -153,7 +168,7 @@ fun FavoritesScreen(
                             item(key = "liked-download-error") {
                                 InlineNoticeBanner(
                                     message = downloadError
-                                        ?: "Не удалось скачать любимые треки: ${likedDownload.failed}",
+                                        ?: strings.favorites.downloadFailed(likedDownload.failed),
                                     isError = true,
                                     onRetry = viewModel::retryLikedSongsDownload,
                                     retryEnabled = !likedDownload.isSyncing,
@@ -193,7 +208,10 @@ fun FavoritesScreen(
 }
 
 @Composable
-private fun LikedSongsDownloadIcon(state: LikedSongsDownloadState) {
+private fun LikedSongsDownloadIcon(
+    state: LikedSongsDownloadState,
+    strings: AppStrings,
+) {
     val busy = state.enabled && (state.isSyncing || state.pending > 0)
     when {
         busy -> {
@@ -217,7 +235,7 @@ private fun LikedSongsDownloadIcon(state: LikedSongsDownloadState) {
         state.isFullyDownloaded -> {
             Icon(
                 imageVector = Icons.Rounded.OfflinePin,
-                contentDescription = "Скачано. Отключить скачивание любимых треков",
+                contentDescription = strings.favorites.collectionDownloadedDisable,
                 tint = MaterialTheme.colorScheme.primary,
             )
         }
@@ -226,9 +244,9 @@ private fun LikedSongsDownloadIcon(state: LikedSongsDownloadState) {
             Icon(
                 imageVector = Icons.Rounded.DownloadForOffline,
                 contentDescription = if (state.errorMessage != null || state.failed > 0) {
-                    "Скачивание любимых треков с ошибками. Отключить"
+                    strings.favorites.collectionErrorDisable
                 } else {
-                    "Отключить скачивание любимых треков"
+                    strings.favorites.collectionDisable
                 },
                 tint = if (state.errorMessage != null || state.failed > 0) {
                     MaterialTheme.colorScheme.error
@@ -241,21 +259,26 @@ private fun LikedSongsDownloadIcon(state: LikedSongsDownloadState) {
         else -> {
             Icon(
                 imageVector = Icons.Rounded.DownloadForOffline,
-                contentDescription = "Скачать любимые треки",
+                contentDescription = strings.favorites.collectionEnable,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
 }
 
-private fun likedDownloadStatusText(state: LikedSongsDownloadState): String = when {
-    state.total == 0 && state.isSyncing -> "Готовим скачивание любимых треков…"
-    state.total == 0 && state.errorMessage != null -> "Не удалось обновить список для скачивания"
-    state.total == 0 -> "Скачивание любимых треков включено"
+private fun likedDownloadStatusText(
+    state: LikedSongsDownloadState,
+    strings: AppStrings,
+): String = when {
+    state.total == 0 && state.isSyncing -> strings.favorites.collectionPreparing
+    state.total == 0 && state.errorMessage != null -> strings.favorites.collectionRefreshFailed
+    state.total == 0 -> strings.favorites.collectionEnabled
     state.isSyncing || state.pending > 0 ->
-        "Скачано ${state.downloaded} из ${state.total} · загружается…"
+        strings.favorites.collectionProgress(state.downloaded, state.total)
 
-    state.failed > 0 -> "Скачано ${state.downloaded} из ${state.total} · ошибок: ${state.failed}"
-    state.isFullyDownloaded -> "Скачано ${state.downloaded} из ${state.total} · доступно офлайн"
-    else -> "Скачано ${state.downloaded} из ${state.total}"
+    state.failed > 0 ->
+        strings.favorites.collectionErrors(state.downloaded, state.total, state.failed)
+    state.isFullyDownloaded ->
+        strings.favorites.collectionOffline(state.downloaded, state.total)
+    else -> strings.favorites.collectionCount(state.downloaded, state.total)
 }

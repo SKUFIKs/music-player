@@ -145,7 +145,9 @@ func dezerEnricherMockServer(t *testing.T, counts *sync.Map) *httptest.Server {
 				`{"id":201,"name":"Related Two"},` +
 				`{"id":202,"name":"Related Three"},` +
 				`{"id":203,"name":"Related Four"},` +
-				`{"id":204,"name":"Related Five"}]}`))
+				`{"id":204,"name":"Related Five"},` +
+				`{"id":205,"name":"Related Six"},` +
+				`{"id":206,"name":"Related Seven"}]}`))
 		case "/artist/201/top":
 			_, _ = w.Write([]byte(`{"data":[{"id":501,"title":"Edge 501","duration":201,"artist":{"name":"Related Two"},` +
 				`"album":{"cover_medium":"https://img.test/501.jpg"}}]}`))
@@ -155,6 +157,12 @@ func dezerEnricherMockServer(t *testing.T, counts *sync.Map) *httptest.Server {
 		case "/artist/203/top":
 			_, _ = w.Write([]byte(`{"data":[{"id":503,"title":"Edge 503","duration":203,"artist":{"name":"Related Four"},` +
 				`"album":{"cover_medium":"https://img.test/503.jpg"}}]}`))
+		case "/artist/204/top":
+			_, _ = w.Write([]byte(`{"data":[{"id":504,"title":"Edge 504","duration":204,"artist":{"name":"Related Five"},` +
+				`"album":{"cover_medium":"https://img.test/504.jpg"}}]}`))
+		case "/artist/205/top":
+			_, _ = w.Write([]byte(`{"data":[{"id":505,"title":"Edge 505","duration":205,"artist":{"name":"Related Six"},` +
+				`"album":{"cover_medium":"https://img.test/505.jpg"}}]}`))
 		default:
 			t.Errorf("unexpected Deezer path %q", r.URL.Path)
 			http.NotFound(w, r)
@@ -200,8 +208,8 @@ func TestDeezerEnricherFetchesCachesAndWritesEdges(t *testing.T) {
 		!listCalls[0].freshAfter.Equal(now.Add(-7*24*time.Hour)) {
 		t.Errorf("ListArtistRelations calls = %+v, want artist a fresh after now-7d", listCalls)
 	}
-	if len(relations) != 4 {
-		t.Fatalf("cached relations = %d, want 4 (self + 3 related): %+v", len(relations), relations)
+	if len(relations) != 6 {
+		t.Fatalf("cached relations = %d, want 6 (self + 5 related): %+v", len(relations), relations)
 	}
 	selfFound := false
 	relatedIDs := make(map[int64]bool)
@@ -218,32 +226,32 @@ func TestDeezerEnricherFetchesCachesAndWritesEdges(t *testing.T) {
 	if !selfFound {
 		t.Error("self artist cache row with Deezer id 101 missing")
 	}
-	for _, id := range []int64{201, 202, 203} {
+	for _, id := range []int64{201, 202, 203, 204, 205} {
 		if !relatedIDs[id] {
 			t.Errorf("related artist %d missing from cache", id)
 		}
 	}
-	if relatedIDs[204] {
-		t.Error("related artist 204 should be beyond maxDeezerRelatedArtists")
+	if relatedIDs[206] {
+		t.Error("related artist 206 should be beyond maxDeezerRelatedArtists")
 	}
 	if savedBatches != 1 || upsertBatches != 1 {
 		t.Errorf("saved=%d upsert=%d batches, want 1/1", savedBatches, upsertBatches)
 	}
-	if len(edges) != 3 {
-		t.Fatalf("upserted edges = %d, want 3", len(edges))
+	if len(edges) != 5 {
+		t.Fatalf("upserted edges = %d, want 5", len(edges))
 	}
 	for i, edge := range edges {
 		if edge.SourceTrackID != anchor ||
 			edge.Provider != domain.RecoProviderDeezer ||
-			edge.TargetExternalID != []string{"501", "502", "503"}[i] ||
-			edge.TargetDurationSec != []int{201, 202, 203}[i] ||
-			edge.TargetCoverURL != []string{"https://img.test/501.jpg", "https://img.test/502.jpg", "https://img.test/503.jpg"}[i] ||
+			edge.TargetExternalID != []string{"501", "502", "503", "504", "505"}[i] ||
+			edge.TargetDurationSec != []int{201, 202, 203, 204, 205}[i] ||
+			edge.TargetCoverURL != []string{"https://img.test/501.jpg", "https://img.test/502.jpg", "https://img.test/503.jpg", "https://img.test/504.jpg", "https://img.test/505.jpg"}[i] ||
 			!edge.FetchedAt.Equal(now) {
 			t.Errorf("edge[%d] = %+v", i, edge)
 		}
 	}
-	if got := metrics.countExternal("deezer", "200"); got != 5 {
-		t.Errorf("deezer 200 calls = %d, want 5 (search+related+3 top)", got)
+	if got := metrics.countExternal("deezer", "200"); got != 7 {
+		t.Errorf("deezer 200 calls = %d, want 7 (search+related+5 top)", got)
 	}
 	if got := metrics.countCache("similar", "miss"); got != 1 {
 		t.Errorf("similar miss cache events = %d, want 1", got)
@@ -254,8 +262,8 @@ func TestDeezerEnricherFetchesCachesAndWritesEdges(t *testing.T) {
 	snapshot := metrics.snapshot()
 	if len(snapshot.relatedIngested) != 1 ||
 		snapshot.relatedIngested[0].provider != "deezer" ||
-		snapshot.relatedIngested[0].count != 3 {
-		t.Errorf("related ingested metrics = %+v, want deezer/3", snapshot.relatedIngested)
+		snapshot.relatedIngested[0].count != 5 {
+		t.Errorf("related ingested metrics = %+v, want deezer/5", snapshot.relatedIngested)
 	}
 
 	// A fresh Deezer edge for the anchor makes the similar cache a hit and
@@ -265,8 +273,8 @@ func TestDeezerEnricherFetchesCachesAndWritesEdges(t *testing.T) {
 	if err := enricher.Enrich(context.Background(), withEdges); err != nil {
 		t.Fatalf("Enrich(cache hit) error = %v", err)
 	}
-	if got := metrics.countExternal("deezer", "200"); got != 5 {
-		t.Errorf("deezer 200 calls after similar hit = %d, want still 5", got)
+	if got := metrics.countExternal("deezer", "200"); got != 7 {
+		t.Errorf("deezer 200 calls after similar hit = %d, want still 7", got)
 	}
 	if got := metrics.countCache("similar", "hit"); got != 1 {
 		t.Errorf("similar hit cache events = %d, want 1", got)
@@ -284,8 +292,8 @@ func TestDeezerEnricherFetchesCachesAndWritesEdges(t *testing.T) {
 	if got := metrics.countCache("artist", "hit"); got != 1 {
 		t.Errorf("artist hit cache events = %d, want 1", got)
 	}
-	if got := metrics.countExternal("deezer", "200"); got != 8 {
-		t.Errorf("deezer 200 calls after artist cache hit = %d, want 8 (5+3 top)", got)
+	if got := metrics.countExternal("deezer", "200"); got != 12 {
+		t.Errorf("deezer 200 calls after artist cache hit = %d, want 12 (7+5 top)", got)
 	}
 	countValue, _ := requestCounts.Load("/search/artist")
 	if got := countValue.(*atomic.Int32).Load(); got != 1 {
@@ -337,8 +345,8 @@ func TestDeezerEnricherExpiredArtistCacheRefetches(t *testing.T) {
 	if got := metrics.countCache("artist", "hit"); got != 0 {
 		t.Errorf("artist hit events = %d, want 0 for expired row", got)
 	}
-	if got := metrics.countExternal("deezer", "200"); got != 5 {
-		t.Errorf("deezer calls = %d, want 5 after cache expiry", got)
+	if got := metrics.countExternal("deezer", "200"); got != 7 {
+		t.Errorf("deezer calls = %d, want 7 after cache expiry", got)
 	}
 	relations, _, _, _, _ := store.snapshot()
 	for _, relation := range relations {

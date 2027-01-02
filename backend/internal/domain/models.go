@@ -130,22 +130,38 @@ const (
 	EventRepeat       EventType = "repeat"
 	EventLike         EventType = "like"
 	EventDislike      EventType = "dislike"
+	EventSoftSkip     EventType = "soft_skip"
+	// EventAddToPlaylist is emitted when a user adds a track to a playlist.
+	EventAddToPlaylist EventType = "add_to_playlist"
 )
 
 func (t EventType) Valid() bool {
 	switch t {
-	case EventPlayComplete, EventSkip, EventRepeat, EventLike, EventDislike:
+	case EventPlayComplete, EventSkip, EventSoftSkip, EventRepeat, EventLike, EventDislike, EventAddToPlaylist:
 		return true
 	default:
 		return false
 	}
 }
 
+// NormalizeEventType maps external/legacy event names to canonical storage
+// values. In particular, the Stage 4 `complete` event is stored as
+// `play_complete` so existing analytics keep working.
+func NormalizeEventType(t EventType) EventType {
+	if t == EventType("complete") {
+		return EventPlayComplete
+	}
+	return t
+}
+
 type ListeningEventInput struct {
 	TrackID       uuid.UUID
 	EventType     EventType
 	ListenPercent int
+	ListenedMs    int
+	DurationMs    int
 	OccurredAt    time.Time
+	SessionID     *uuid.UUID
 	// RecommendationID optionally attributes the event to a served
 	// recommendation impression. It is persisted only when the impression is
 	// valid for the user and track.
@@ -157,11 +173,17 @@ func (e ListeningEventInput) Validate() error {
 	if e.TrackID == uuid.Nil {
 		problems = append(problems, "track_id is required")
 	}
-	if !e.EventType.Valid() {
+	if !NormalizeEventType(e.EventType).Valid() {
 		problems = append(problems, "event_type is invalid")
 	}
 	if e.ListenPercent < 0 || e.ListenPercent > 100 {
 		problems = append(problems, "listen_percent must be between 0 and 100")
+	}
+	if e.ListenedMs < 0 {
+		problems = append(problems, "listened_ms must not be negative")
+	}
+	if e.DurationMs < 0 {
+		problems = append(problems, "duration_ms must not be negative")
 	}
 	if e.OccurredAt.IsZero() {
 		problems = append(problems, "occurred_at is required")

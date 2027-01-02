@@ -24,8 +24,8 @@ class SqlDelightMigrationTest {
     }
 
     @Test
-    fun schemaVersionIsThreeAndFreshInstallSupportsRecommendationIdAndDownloads() {
-        assertEquals(3L, MusicDatabase.Schema.version)
+    fun schemaVersionIsFourAndFreshInstallSupportsRecommendationIdDownloadsAndBlacklist() {
+        assertEquals(4L, MusicDatabase.Schema.version)
 
         MusicDatabase.Schema.create(driver)
         val database = MusicDatabase(driver)
@@ -45,6 +45,12 @@ class SqlDelightMigrationTest {
         assertEquals(
             emptyList<DownloadedTrackRecord>(),
             SqlDelightDownloadedTracksStore(database).selectAll(),
+        )
+        val blacklist = SqlDelightTrackBlacklist(database)
+        blacklist.addSongKey("artist|song")
+        assertEquals(
+            true,
+            SqlDelightTrackBlacklist(database).isBlocked(songKey = "artist|song"),
         )
     }
 
@@ -137,5 +143,50 @@ class SqlDelightMigrationTest {
             emptyList<DownloadedTrackRecord>(),
             SqlDelightDownloadedTracksStore(database).selectAll(),
         )
+    }
+
+    @Test
+    fun migrationFromVersionThreeAddsBlacklistTableAndKeepsEvents() {
+        driver.execute(
+            identifier = null,
+            sql = """
+                CREATE TABLE pending_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    track_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    listen_percent INTEGER NOT NULL,
+                    occurred_at TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    recommendation_id TEXT
+                )
+            """.trimIndent(),
+            parameters = 0,
+        )
+        driver.execute(
+            identifier = null,
+            sql = """
+                INSERT INTO pending_events(
+                    track_id, event_type, listen_percent, occurred_at, created_at, recommendation_id
+                ) VALUES ('track-v3', 'soft_skip', 42, '2026-12-26T10:00:00Z', 100, 'rec-v3')
+            """.trimIndent(),
+            parameters = 0,
+        )
+
+        MusicDatabase.Schema.migrate(driver, oldVersion = 3L, newVersion = 4L)
+
+        val database = MusicDatabase(driver)
+        val queue = SqlDelightEventQueue(database)
+        val event = queue.selectBatch(10).single()
+        assertEquals("rec-v3", event.recommendationId)
+        assertEquals("soft_skip", event.eventType)
+
+        val blacklist = SqlDelightTrackBlacklist(database)
+        blacklist.addTrackId("track-blocked")
+        blacklist.addArtistId("Artist Name")
+        blacklist.addSongKey("artist name|song")
+        val reloaded = SqlDelightTrackBlacklist(database)
+        assertEquals(true, reloaded.isBlocked(trackId = "track-blocked"))
+        assertEquals(true, reloaded.isBlocked(artistId = "artist name"))
+        assertEquals(true, reloaded.isBlocked(songKey = "artist name|song"))
     }
 }

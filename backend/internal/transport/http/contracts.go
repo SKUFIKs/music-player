@@ -64,6 +64,20 @@ type AuthService interface {
 type AdminService interface {
 	Overview(ctx context.Context, days int) (domain.AdminOverview, error)
 	ListInvites(ctx context.Context, limit, offset int) (domain.AdminInvitePage, error)
+	ListeningEvents(
+		ctx context.Context,
+		filter domain.AdminListeningEventFilter,
+	) (domain.AdminListeningEventPage, error)
+	StreamListeningExport(
+		ctx context.Context,
+		days int,
+		emit func(domain.AdminListeningExportRow) error,
+	) error
+	StreamRecommendationExport(
+		ctx context.Context,
+		days int,
+		emit func(domain.AdminRecommendationExportRow) error,
+	) error
 }
 
 // MusicStore defines the music catalog and listening event operations.

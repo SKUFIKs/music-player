@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.music.lyrics.LrcParser
 import app.music.ui.AppUiState
+import app.music.ui.LocalAppStrings
 import app.music.ui.LyricsContentMode
 import app.music.ui.lyricsContentMode
 
@@ -43,6 +44,7 @@ fun LyricsPanel(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val strings = LocalAppStrings.current
     val state = uiState.lyrics
     val lines = state.parsedLines
     val activeIndex = LrcParser.activeLineIndex(lines, uiState.playback.positionMs)
@@ -62,12 +64,12 @@ fun LyricsPanel(
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 TopAppBar(
-                    title = { Text("Текст песни") },
+                    title = { Text(strings.lyrics.title) },
                     navigationIcon = {
                         IconButton(onClick = onClose) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "Закрыть текст песни",
+                                contentDescription = strings.lyrics.close,
                             )
                         }
                     },
@@ -76,13 +78,13 @@ fun LyricsPanel(
         ) { innerPadding ->
             when (lyricsContentMode(state)) {
                 LyricsContentMode.LOADING -> LoadingPane(
-                    message = "Загружаем текст песни…",
+                    message = strings.lyrics.loading,
                     modifier = Modifier.padding(innerPadding),
                 )
 
                 LyricsContentMode.UNAVAILABLE -> EmptyPane(
                     icon = Icons.Rounded.Subtitles,
-                    title = "Текст пока недоступен",
+                    title = strings.lyrics.unavailableTitle,
                     subtitle = state.error.orEmpty(),
                     modifier = Modifier.padding(innerPadding),
                 )
@@ -95,8 +97,8 @@ fun LyricsPanel(
 
                 LyricsContentMode.INSTRUMENTAL -> EmptyPane(
                     icon = Icons.Rounded.MusicNote,
-                    title = "Инструментальная композиция",
-                    subtitle = "Для этого трека нет текста",
+                    title = strings.lyrics.instrumentalTitle,
+                    subtitle = strings.lyrics.instrumentalSubtitle,
                     modifier = Modifier.padding(innerPadding),
                 )
 
@@ -147,8 +149,8 @@ fun LyricsPanel(
 
                 LyricsContentMode.EMPTY -> EmptyPane(
                     icon = Icons.Rounded.Subtitles,
-                    title = "Текст не найден",
-                    subtitle = "Для этого трека пока нет текста",
+                    title = strings.lyrics.notFoundTitle,
+                    subtitle = strings.lyrics.notFoundSubtitle,
                     modifier = Modifier.padding(innerPadding),
                 )
             }

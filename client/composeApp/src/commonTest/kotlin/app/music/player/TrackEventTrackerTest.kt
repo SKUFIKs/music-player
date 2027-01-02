@@ -15,15 +15,15 @@ class TrackEventTrackerTest {
     )
 
     @Test
-    fun playCompleteIsEmittedOnceAtEightyPercentWithActualPercent() {
+    fun playCompleteIsEmittedOnceAtSeventyFivePercentWithActualPercent() {
         tracker.onPlaybackStarted(track(id = "track-1", durationSec = 100))
 
-        tracker.onProgress(79_999)
+        tracker.onProgress(74_999)
         assertTrue(events.isEmpty())
 
-        tracker.onProgress(80_000)
+        tracker.onProgress(75_000)
         assertEquals(
-            listOf(ListeningEvent("track-1", EventTypes.PLAY_COMPLETE, 80, FIXED_TIME)),
+            listOf(ListeningEvent("track-1", EventTypes.PLAY_COMPLETE, 75, FIXED_TIME)),
             events,
         )
 
@@ -31,7 +31,7 @@ class TrackEventTrackerTest {
         tracker.onProgress(100_000)
         tracker.onEnded()
         assertEquals(1, events.size)
-        assertEquals(80, events.single().listenPercent)
+        assertEquals(75, events.single().listenPercent)
     }
 
     @Test
@@ -56,12 +56,12 @@ class TrackEventTrackerTest {
     fun playCompleteUsesDurationLearnedLater() {
         tracker.onPlaybackStarted(track(id = "track-late-duration"), durationMs = 0)
 
-        tracker.onProgress(79_000, durationMs = 0)
+        tracker.onProgress(74_000, durationMs = 0)
         assertTrue(events.isEmpty())
 
-        tracker.onProgress(80_000, durationMs = 100_000)
+        tracker.onProgress(75_000, durationMs = 100_000)
         assertEquals(EventTypes.PLAY_COMPLETE, events.single().eventType)
-        assertEquals(80, events.single().listenPercent)
+        assertEquals(75, events.single().listenPercent)
     }
 
     @Test
@@ -84,7 +84,7 @@ class TrackEventTrackerTest {
     fun noEventIsEmittedWithoutCanonicalTrackId() {
         val noId = track(id = null, durationSec = 100)
         tracker.onPlaybackStarted(noId)
-        tracker.onProgress(80_000)
+        tracker.onProgress(75_000)
         tracker.onManualSwitch()
         tracker.onEnded()
         assertTrue(events.isEmpty())
@@ -94,12 +94,12 @@ class TrackEventTrackerTest {
     fun pendingPlayCompleteIsEmittedWhenCanonicalIdArrives() {
         val unsynced = track(id = null, durationSec = 100)
         tracker.onPlaybackStarted(unsynced)
-        tracker.onProgress(80_000)
+        tracker.onProgress(75_000)
         assertTrue(events.isEmpty())
 
         tracker.onCanonicalTrackResolved(unsynced.copy(id = "canonical-1"))
         assertEquals(
-            listOf(ListeningEvent("canonical-1", EventTypes.PLAY_COMPLETE, 80, FIXED_TIME)),
+            listOf(ListeningEvent("canonical-1", EventTypes.PLAY_COMPLETE, 75, FIXED_TIME)),
             events,
         )
 
@@ -111,7 +111,7 @@ class TrackEventTrackerTest {
     @Test
     fun canonicalIdForAnotherTrackIsIgnored() {
         tracker.onPlaybackStarted(track(id = null, durationSec = 100, title = "Mine"))
-        tracker.onProgress(80_000)
+        tracker.onProgress(75_000)
 
         tracker.onCanonicalTrackResolved(
             track(id = "other-id", durationSec = 100, title = "Other"),
@@ -120,12 +120,52 @@ class TrackEventTrackerTest {
     }
 
     @Test
-    fun skipHonorsInclusiveOneToFifteenSecondWindow() {
+    fun skipHonorsInclusiveOneToTwentySecondWindow() {
         assertSkipAt(positionMs = 0, shouldEmit = false)
         assertSkipAt(positionMs = 999, shouldEmit = false)
         assertSkipAt(positionMs = 1_000, shouldEmit = true)
-        assertSkipAt(positionMs = 15_000, shouldEmit = true)
-        assertSkipAt(positionMs = 15_001, shouldEmit = false)
+        assertSkipAt(positionMs = 20_000, shouldEmit = true, expectedType = EventTypes.SKIP)
+        assertSkipAt(positionMs = 20_001, shouldEmit = true, expectedType = EventTypes.SOFT_SKIP)
+    }
+
+    @Test
+    fun softSkipCoversAfterTwentySecondsUpToFiftyPercent() {
+        assertSkipAt(
+            positionMs = 20_001,
+            shouldEmit = true,
+            expectedType = EventTypes.SOFT_SKIP,
+            durationSec = 100,
+            expectedPercent = 20,
+        )
+        assertSkipAt(
+            positionMs = 50_000,
+            shouldEmit = true,
+            expectedType = EventTypes.SOFT_SKIP,
+            durationSec = 100,
+            expectedPercent = 50,
+        )
+        assertSkipAt(
+            positionMs = 51_000,
+            shouldEmit = false,
+            durationSec = 100,
+        )
+    }
+
+    @Test
+    fun softSkipIsEmittedForUnknownDurationAfterTwentySeconds() {
+        val collected = mutableListOf<ListeningEvent>()
+        val localTracker = TrackEventTracker(
+            emit = collected::add,
+            timestamp = { FIXED_TIME },
+        )
+        localTracker.onPlaybackStarted(track(id = "soft-no-duration"), durationMs = 0)
+        localTracker.onProgress(21_000, durationMs = 0)
+        localTracker.onManualSwitch()
+
+        assertEquals(
+            listOf(ListeningEvent("soft-no-duration", EventTypes.SOFT_SKIP, 0, FIXED_TIME)),
+            collected,
+        )
     }
 
     @Test
@@ -172,7 +212,7 @@ class TrackEventTrackerTest {
     @Test
     fun completedPlaybackDoesNotEmitSkipOnManualSwitch() {
         tracker.onPlaybackStarted(track(id = "completed-no-skip", durationSec = 20))
-        tracker.onProgress(16_000)
+        tracker.onProgress(15_000)
         assertEquals(EventTypes.PLAY_COMPLETE, events.single().eventType)
 
         tracker.onManualSwitch()
@@ -328,21 +368,30 @@ class TrackEventTrackerTest {
         )
     }
 
-    private fun assertSkipAt(positionMs: Long, shouldEmit: Boolean) {
+    private fun assertSkipAt(
+        positionMs: Long,
+        shouldEmit: Boolean,
+        expectedType: String = EventTypes.SKIP,
+        durationSec: Int = 60,
+        expectedPercent: Int? = null,
+    ) {
         val collected = mutableListOf<ListeningEvent>()
         val localTracker = TrackEventTracker(
             emit = collected::add,
             timestamp = { FIXED_TIME },
         )
         localTracker.onPlaybackStarted(
-            track(id = "skip-$positionMs", durationSec = 60),
+            track(id = "skip-$positionMs", durationSec = durationSec),
         )
         localTracker.onProgress(positionMs)
         localTracker.onManualSwitch()
 
         assertEquals(shouldEmit, collected.isNotEmpty(), "positionMs=$positionMs")
         if (shouldEmit) {
-            assertEquals(EventTypes.SKIP, collected.single().eventType)
+            assertEquals(expectedType, collected.single().eventType)
+            expectedPercent?.let {
+                assertEquals(it, collected.single().listenPercent)
+            }
         }
     }
 

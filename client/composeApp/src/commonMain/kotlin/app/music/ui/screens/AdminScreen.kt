@@ -81,8 +81,10 @@ import app.music.domain.TopTrackStat
 import app.music.ui.ADMIN_INVITE_DURATION_OPTIONS
 import app.music.ui.ADMIN_PERIOD_OPTIONS
 import app.music.ui.AdminUiState
+import app.music.ui.AppStrings
 import app.music.ui.AppUiState
 import app.music.ui.AppViewModel
+import app.music.ui.LocalAppStrings
 import app.music.ui.components.EmptyPane
 import app.music.ui.components.InlineNoticeBanner
 import kotlin.math.roundToInt
@@ -92,6 +94,7 @@ fun AdminScreen(
     uiState: AppUiState,
     viewModel: AppViewModel,
 ) {
+    val strings = LocalAppStrings.current
     val admin = uiState.admin
 
     Column(
@@ -104,16 +107,19 @@ fun AdminScreen(
         AdminHeader(
             admin = admin,
             onRefresh = viewModel::refreshAdmin,
+            strings = strings,
         )
         Spacer(Modifier.height(14.dp))
         PeriodSelector(
             selectedDays = admin.selectedDays,
             onSelect = viewModel::selectAdminPeriod,
+            strings = strings,
         )
         Spacer(Modifier.height(20.dp))
         OverviewSection(
             admin = admin,
             onRetry = viewModel::retryAdminOverview,
+            strings = strings,
         )
         Spacer(Modifier.height(24.dp))
         CreateInviteSection(
@@ -121,12 +127,14 @@ fun AdminScreen(
             onDurationChange = viewModel::onInviteDurationHoursChange,
             onCreate = viewModel::createInvite,
             onDismissCreated = viewModel::dismissCreatedInvite,
+            strings = strings,
         )
         Spacer(Modifier.height(24.dp))
         InviteHistorySection(
             admin = admin,
             onRetry = viewModel::retryAdminInvites,
             onLoadMore = viewModel::loadMoreAdminInvites,
+            strings = strings,
         )
         Spacer(Modifier.height(24.dp))
     }
@@ -136,6 +144,7 @@ fun AdminScreen(
 private fun AdminHeader(
     admin: AdminUiState,
     onRefresh: () -> Unit,
+    strings: AppStrings,
 ) {
     val isRefreshing = admin.isOverviewRefreshing || admin.isInvitesLoading
     Row(
@@ -148,18 +157,18 @@ private fun AdminHeader(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = "Админка",
+                text = strings.admin.title,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "Мониторинг прослушиваний и приглашений",
+                text = strings.admin.subtitle,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             admin.overview?.let { overview ->
                 Text(
-                    text = "Данные на ${formatTimestamp(overview.generatedAt)}",
+                    text = strings.admin.dataAsOf(formatTimestamp(overview.generatedAt)),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -177,7 +186,7 @@ private fun AdminHeader(
             } else {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Обновить данные",
+                    contentDescription = strings.admin.refresh,
                 )
             }
         }
@@ -188,10 +197,11 @@ private fun AdminHeader(
 private fun PeriodSelector(
     selectedDays: Int,
     onSelect: (Int) -> Unit,
+    strings: AppStrings,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            text = "Период",
+            text = strings.admin.period,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -203,7 +213,7 @@ private fun PeriodSelector(
                 FilterChip(
                     selected = selectedDays == days,
                     onClick = { onSelect(days) },
-                    label = { Text(periodLabel(days)) },
+                    label = { Text(strings.admin.periodLabel(days)) },
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -215,6 +225,7 @@ private fun PeriodSelector(
 private fun OverviewSection(
     admin: AdminUiState,
     onRetry: () -> Unit,
+    strings: AppStrings,
 ) {
     val overview = admin.overview
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -224,7 +235,7 @@ private fun OverviewSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SectionTitle(
-                text = "Обзор прослушиваний",
+                text = strings.admin.overview,
                 modifier = Modifier.weight(1f),
             )
             if (admin.isOverviewRefreshing) {
@@ -237,7 +248,7 @@ private fun OverviewSection(
                         strokeWidth = 2.dp,
                     )
                     Text(
-                        text = "Обновляем…",
+                        text = strings.admin.updating,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -256,7 +267,7 @@ private fun OverviewSection(
                     )
                 }
                 if (admin.isOverviewLoading || admin.overviewError == null) {
-                    OverviewLoadingCard()
+                    OverviewLoadingCard(strings)
                 }
             }
 
@@ -269,14 +280,14 @@ private fun OverviewSection(
                         retryEnabled = !admin.isOverviewRefreshing && !admin.isOverviewLoading,
                     )
                 }
-                OverviewContent(overview = overview)
+                OverviewContent(overview = overview, strings = strings)
             }
         }
     }
 }
 
 @Composable
-private fun OverviewLoadingCard() {
+private fun OverviewLoadingCard(strings: AppStrings) {
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -290,7 +301,7 @@ private fun OverviewLoadingCard() {
                 strokeWidth = 3.dp,
             )
             Text(
-                text = "Загружаем статистику…",
+                text = strings.admin.loadingStats,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -299,75 +310,75 @@ private fun OverviewLoadingCard() {
 }
 
 @Composable
-private fun OverviewContent(overview: AdminOverview) {
+private fun OverviewContent(overview: AdminOverview, strings: AppStrings) {
     val summary = overview.summary
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         MetricRow {
             MetricCard(
-                label = "Активные слушатели",
+                label = strings.admin.activeListeners,
                 value = summary.activeListeners.toString(),
-                supporting = "за выбранный период",
+                supporting = strings.admin.activeListenersHint,
                 icon = Icons.Rounded.Headphones,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             MetricCard(
-                label = "События",
+                label = strings.admin.events,
                 value = summary.totalEvents.toString(),
-                supporting = "всего за период",
+                supporting = strings.admin.eventsHint,
                 icon = Icons.Rounded.GraphicEq,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
         MetricRow {
             MetricCard(
-                label = "Завершено",
+                label = strings.admin.completed,
                 value = summary.playComplete.toString(),
-                supporting = "доля ${formatPercent(summary.completionRate)}",
+                supporting = strings.admin.completionShare(formatPercent(summary.completionRate)),
                 icon = Icons.Rounded.PlayCircle,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             MetricCard(
-                label = "Пропуски",
+                label = strings.admin.skips,
                 value = summary.skips.toString(),
-                supporting = "доля ${formatPercent(summary.skipRate)}",
+                supporting = strings.admin.skipShare(formatPercent(summary.skipRate)),
                 icon = Icons.Rounded.SkipNext,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
         MetricRow {
             MetricCard(
-                label = "Время прослушивания",
-                value = formatMinutes(summary.listeningMinutes),
-                supporting = "оценочно",
+                label = strings.admin.listeningTime,
+                value = strings.admin.listeningTimeValue(summary.listeningMinutes.roundToInt()),
+                supporting = strings.admin.estimated,
                 icon = Icons.Rounded.AccessTime,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             MetricCard(
-                label = "Повторы",
+                label = strings.admin.repeats,
                 value = summary.repeats.toString(),
-                supporting = "за выбранный период",
+                supporting = strings.admin.activeListenersHint,
                 icon = Icons.Rounded.Repeat,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
         MetricRow {
             MetricCard(
-                label = "Новые пользователи",
+                label = strings.admin.newUsers,
                 value = summary.newUsers.toString(),
-                supporting = "за выбранный период",
+                supporting = strings.admin.activeListenersHint,
                 icon = Icons.Rounded.PersonAdd,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
             MetricCard(
-                label = "Всего пользователей",
+                label = strings.admin.totalUsers,
                 value = summary.totalUsers.toString(),
-                supporting = "всего в сервисе",
+                supporting = strings.admin.inService,
                 icon = Icons.Rounded.People,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
             )
         }
 
-        CatalogSummaryRow(summary = summary)
+        CatalogSummaryRow(summary = summary, strings = strings)
 
         if (summary.totalEvents == 0) {
             Surface(
@@ -387,7 +398,7 @@ private fun OverviewContent(overview: AdminOverview) {
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
-                        text = "За выбранный период событий прослушивания пока нет",
+                        text = strings.admin.noEvents,
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
@@ -395,11 +406,11 @@ private fun OverviewContent(overview: AdminOverview) {
         }
 
         Spacer(Modifier.height(2.dp))
-        DailyActivityCard(overview = overview)
+        DailyActivityCard(overview = overview, strings = strings)
         if (overview.eventTypes.isNotEmpty()) {
-            EventTypesCard(eventTypes = overview.eventTypes)
+            EventTypesCard(eventTypes = overview.eventTypes, strings = strings)
         }
-        TopTracksSection(topTracks = overview.topTracks)
+        TopTracksSection(topTracks = overview.topTracks, strings = strings)
     }
 }
 
@@ -467,7 +478,7 @@ private fun MetricCard(
 }
 
 @Composable
-private fun CatalogSummaryRow(summary: AdminSummary) {
+private fun CatalogSummaryRow(summary: AdminSummary, strings: AppStrings) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
@@ -475,16 +486,12 @@ private fun CatalogSummaryRow(summary: AdminSummary) {
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
         Text(
-            text = buildString {
-                append("Каталог: ")
-                append(plural(summary.totalTracks, "трек", "трека", "треков"))
-                append(" · ")
-                append(plural(summary.totalPlaylists, "плейлист", "плейлиста", "плейлистов"))
-                append(" · Лайков ")
-                append(summary.likes)
-                append(" · Дизлайков ")
-                append(summary.dislikes)
-            },
+            text = strings.admin.catalogSummary(
+                strings.admin.tracksCount(summary.totalTracks),
+                strings.admin.playlistsCount(summary.totalPlaylists),
+                summary.likes,
+                summary.dislikes,
+            ),
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
         )
@@ -492,17 +499,16 @@ private fun CatalogSummaryRow(summary: AdminSummary) {
 }
 
 @Composable
-private fun DailyActivityCard(overview: AdminOverview) {
+private fun DailyActivityCard(overview: AdminOverview, strings: AppStrings) {
     val daily = overview.daily
     val maxEvents = daily.maxOfOrNull { it.events } ?: 0
     val totalEvents = daily.sumOf { it.events }
     val startDate = overview.period.from.ifBlank { daily.firstOrNull()?.date.orEmpty() }
     val endDate = overview.period.to.ifBlank { daily.lastOrNull()?.date.orEmpty() }
     val chartDescription = if (daily.isEmpty()) {
-        "График активности по дням: нет данных"
+        strings.admin.dailyChartEmpty
     } else {
-        "График активности по дням: ${plural(daily.size, "день", "дня", "дней")}, " +
-            "максимум $maxEvents событий в день, всего $totalEvents событий"
+        strings.admin.dailyChartDescription(daily.size, maxEvents, totalEvents)
     }
 
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
@@ -514,13 +520,13 @@ private fun DailyActivityCard(overview: AdminOverview) {
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Активность по дням",
+                    text = strings.admin.dailyActivity,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
                 if (daily.isNotEmpty()) {
                     Text(
-                        text = "Максимум за день: $maxEvents событий",
+                        text = strings.admin.maxPerDay(maxEvents),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -535,7 +541,7 @@ private fun DailyActivityCard(overview: AdminOverview) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "Нет данных для графика",
+                        text = strings.admin.noChartData,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -557,7 +563,7 @@ private fun DailyActivityCard(overview: AdminOverview) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "Всего: $totalEvents",
+                        text = strings.admin.total(totalEvents),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -634,7 +640,10 @@ private fun DailyActivityChart(
 }
 
 @Composable
-private fun EventTypesCard(eventTypes: List<ListeningEventTypeStat>) {
+private fun EventTypesCard(
+    eventTypes: List<ListeningEventTypeStat>,
+    strings: AppStrings,
+) {
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -643,7 +652,7 @@ private fun EventTypesCard(eventTypes: List<ListeningEventTypeStat>) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Распределение событий",
+                text = strings.admin.eventDistribution,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -666,7 +675,7 @@ private fun EventTypesCard(eventTypes: List<ListeningEventTypeStat>) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = eventTypeLabel(stat.eventType),
+                            text = strings.admin.eventTypeLabel(stat.eventType),
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f),
                         )
@@ -700,19 +709,22 @@ private fun EventTypesCard(eventTypes: List<ListeningEventTypeStat>) {
 }
 
 @Composable
-private fun TopTracksSection(topTracks: List<TopTrackStat>) {
+private fun TopTracksSection(
+    topTracks: List<TopTrackStat>,
+    strings: AppStrings,
+) {
     val visibleTracks = topTracks.take(10)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionTitle(text = "Топ треков")
+        SectionTitle(text = strings.admin.topTracks)
         if (visibleTracks.isEmpty()) {
             EmptyPane(
                 icon = Icons.Rounded.LibraryMusic,
-                title = "Пока нет прослушанных треков",
-                subtitle = "Данные появятся после первых прослушиваний за выбранный период",
+                title = strings.admin.noTopTracks,
+                subtitle = strings.admin.noTopTracksHint,
             )
         } else {
             visibleTracks.forEachIndexed { index, track ->
-                TopTrackCard(rank = index + 1, track = track)
+                TopTrackCard(rank = index + 1, track = track, strings = strings)
             }
         }
     }
@@ -722,6 +734,7 @@ private fun TopTracksSection(topTracks: List<TopTrackStat>) {
 private fun TopTrackCard(
     rank: Int,
     track: TopTrackStat,
+    strings: AppStrings,
 ) {
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -758,14 +771,14 @@ private fun TopTrackCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = track.title.ifBlank { "Без названия" },
+                    text = track.title.ifBlank { strings.common.unnamedTrack },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = track.artist.ifBlank { "Неизвестный исполнитель" },
+                    text = track.artist.ifBlank { strings.common.unknownArtist },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -773,14 +786,21 @@ private fun TopTrackCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "Прослушиваний: ${track.playComplete} · Пропусков: ${track.skips} · " +
-                        "Слушателей: ${track.uniqueListeners}",
+                    text = strings.admin.topTrackStats(
+                        track.playComplete,
+                        track.skips,
+                        track.uniqueListeners,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (track.listeningMinutes > 0.0) {
                     Text(
-                        text = "Время прослушивания: ${formatMinutes(track.listeningMinutes)}",
+                        text = strings.admin.listeningMinutes(
+                            strings.admin.listeningTimeValue(
+                                track.listeningMinutes.roundToInt(),
+                            ),
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -796,11 +816,12 @@ private fun CreateInviteSection(
     onDurationChange: (Int) -> Unit,
     onCreate: () -> Unit,
     onDismissCreated: () -> Unit,
+    strings: AppStrings,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SectionTitle(text = "Новое приглашение")
+        SectionTitle(text = strings.admin.newInvite)
         Text(
-            text = "Создайте одноразовый код и передайте его новому пользователю для регистрации",
+            text = strings.admin.newInviteHint,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -815,7 +836,7 @@ private fun CreateInviteSection(
                             selected = admin.inviteDurationHours == hours,
                             onClick = { onDurationChange(hours) },
                             enabled = !admin.isCreatingInvite,
-                            label = { Text(inviteDurationLabel(hours)) },
+                            label = { Text(strings.admin.inviteDurationLabel(hours)) },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -840,7 +861,7 @@ private fun CreateInviteSection(
                     color = LocalContentColor.current,
                 )
                 Spacer(Modifier.size(10.dp))
-                Text("Создаём…")
+                Text(strings.admin.creatingInvite)
             } else {
                 Icon(
                     imageVector = Icons.Rounded.Add,
@@ -848,7 +869,7 @@ private fun CreateInviteSection(
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.size(8.dp))
-                Text("Создать приглашение")
+                Text(strings.admin.createInvite)
             }
         }
         admin.createInviteError?.let { error ->
@@ -861,6 +882,7 @@ private fun CreateInviteSection(
             CreatedInviteCard(
                 invite = invite,
                 onDismiss = onDismissCreated,
+                strings = strings,
             )
         }
     }
@@ -871,6 +893,7 @@ private fun CreateInviteSection(
 private fun CreatedInviteCard(
     invite: AdminInvite,
     onDismiss: () -> Unit,
+    strings: AppStrings,
 ) {
     val clipboardManager = LocalClipboardManager.current
     var copied by remember(invite.code) { mutableStateOf(false) }
@@ -898,7 +921,7 @@ private fun CreatedInviteCard(
                     modifier = Modifier.size(22.dp),
                 )
                 Text(
-                    text = "Приглашение создано",
+                    text = strings.admin.inviteCreated,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
@@ -906,7 +929,7 @@ private fun CreatedInviteCard(
                 IconButton(onClick = onDismiss) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Скрыть созданное приглашение",
+                        contentDescription = strings.admin.hideCreatedInvite,
                     )
                 }
             }
@@ -927,7 +950,7 @@ private fun CreatedInviteCard(
                 }
             }
             Text(
-                text = "Действует до: ${formatTimestamp(invite.expiresAt)}",
+                text = strings.admin.expiresAt(formatTimestamp(invite.expiresAt)),
                 style = MaterialTheme.typography.bodyMedium,
             )
             Button(
@@ -946,7 +969,7 @@ private fun CreatedInviteCard(
                     modifier = Modifier.size(18.dp),
                 )
                 Spacer(Modifier.size(8.dp))
-                Text(if (copied) "Скопировано" else "Скопировать код")
+                Text(if (copied) strings.admin.copied else strings.admin.copyCode)
             }
         }
     }
@@ -958,6 +981,7 @@ private fun InviteHistorySection(
     admin: AdminUiState,
     onRetry: () -> Unit,
     onLoadMore: () -> Unit,
+    strings: AppStrings,
 ) {
     val clipboardManager = LocalClipboardManager.current
     var copiedCode by remember { mutableStateOf<String?>(null) }
@@ -969,11 +993,11 @@ private fun InviteHistorySection(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             SectionTitle(
-                text = "Приглашения",
+                text = strings.admin.invites,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = "${admin.invites.size} из ${admin.invitesTotal}",
+                text = strings.admin.shownOf(admin.invites.size, admin.invitesTotal),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -992,7 +1016,7 @@ private fun InviteHistorySection(
             admin.invites.isEmpty() &&
                 admin.invitesError == null &&
                 (admin.isInvitesLoading || !admin.hasLoadedInvites) -> {
-                InvitesLoadingRow()
+                InvitesLoadingRow(strings)
             }
 
             admin.invites.isEmpty() &&
@@ -1001,8 +1025,8 @@ private fun InviteHistorySection(
                 admin.invitesError == null -> {
                 EmptyPane(
                     icon = Icons.Rounded.Key,
-                    title = "Приглашений пока нет",
-                    subtitle = "Создайте одноразовый код выше — история приглашений появится здесь",
+                    title = strings.admin.noInvites,
+                    subtitle = strings.admin.noInvitesHint,
                 )
             }
         }
@@ -1011,6 +1035,7 @@ private fun InviteHistorySection(
             InviteCard(
                 invite = invite,
                 copied = copiedCode == invite.code,
+                strings = strings,
                 onCopy = {
                     clipboardManager.setText(AnnotatedString(invite.code))
                     copiedCode = invite.code
@@ -1035,14 +1060,14 @@ private fun InviteHistorySection(
                     )
                     Spacer(Modifier.size(8.dp))
                 }
-                Text("Показать ещё")
+                Text(strings.admin.showMore)
             }
         }
     }
 }
 
 @Composable
-private fun InvitesLoadingRow() {
+private fun InvitesLoadingRow(strings: AppStrings) {
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -1057,7 +1082,7 @@ private fun InvitesLoadingRow() {
             )
             Spacer(Modifier.size(10.dp))
             Text(
-                text = "Загружаем приглашения…",
+                text = strings.admin.loadingInvites,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1069,6 +1094,7 @@ private fun InvitesLoadingRow() {
 private fun InviteCard(
     invite: AdminInvite,
     copied: Boolean,
+    strings: AppStrings,
     onCopy: () -> Unit,
 ) {
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
@@ -1092,15 +1118,15 @@ private fun InviteCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                InviteStatusBadge(status = invite.status)
+                InviteStatusBadge(status = invite.status, strings = strings)
                 if (invite.status == InviteStatuses.ACTIVE) {
                     IconButton(onClick = onCopy) {
                         Icon(
                             imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                             contentDescription = if (copied) {
-                                "Код приглашения скопирован"
+                                strings.admin.codeCopied
                             } else {
-                                "Скопировать код приглашения"
+                                strings.admin.copyInviteCode
                             },
                             tint = if (copied) {
                                 MaterialTheme.colorScheme.primary
@@ -1115,18 +1141,18 @@ private fun InviteCard(
 
             val details = buildList {
                 if (invite.createdByUsername.isNotBlank()) {
-                    add("Создал: ${invite.createdByUsername}")
+                    add(strings.admin.createdBy(invite.createdByUsername))
                 }
                 invite.usedByUsername?.takeIf { it.isNotBlank() }?.let { username ->
-                    add("Использовал: $username")
+                    add(strings.admin.usedBy(username))
                 }
                 val usedAt = invite.usedAt?.takeIf { it.isNotBlank() }
                 if (invite.status == InviteStatuses.USED && usedAt != null) {
-                    add("Использовано: ${formatTimestamp(usedAt)}")
+                    add(strings.admin.usedAt(formatTimestamp(usedAt)))
                 } else {
-                    add("Действует до: ${formatTimestamp(invite.expiresAt)}")
+                    add(strings.admin.expiresAt(formatTimestamp(invite.expiresAt)))
                 }
-                add("Создано: ${formatTimestamp(invite.createdAt)}")
+                add(strings.admin.createdAt(formatTimestamp(invite.createdAt)))
             }
             details.forEach { line ->
                 Text(
@@ -1140,25 +1166,25 @@ private fun InviteCard(
 }
 
 @Composable
-private fun InviteStatusBadge(status: String) {
+private fun InviteStatusBadge(status: String, strings: AppStrings) {
     val label: String
     val containerColor: Color
     val contentColor: Color
     when (status) {
         InviteStatuses.ACTIVE -> {
-            label = "Активно"
+            label = strings.admin.statusActive
             containerColor = MaterialTheme.colorScheme.primaryContainer
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
         }
 
         InviteStatuses.USED -> {
-            label = "Использовано"
+            label = strings.admin.statusUsed
             containerColor = MaterialTheme.colorScheme.secondaryContainer
             contentColor = MaterialTheme.colorScheme.onSecondaryContainer
         }
 
         InviteStatuses.EXPIRED -> {
-            label = "Истекло"
+            label = strings.admin.statusExpired
             containerColor = MaterialTheme.colorScheme.surfaceVariant
             contentColor = MaterialTheme.colorScheme.onSurfaceVariant
         }
@@ -1197,42 +1223,6 @@ private fun SectionTitle(
     )
 }
 
-private fun periodLabel(days: Int): String = when (days) {
-    7 -> "7 дней"
-    30 -> "30 дней"
-    90 -> "90 дней"
-    else -> "$days дней"
-}
-
-private fun inviteDurationLabel(hours: Int): String = when (hours) {
-    24 -> "24 часа"
-    72 -> "3 дня"
-    168 -> "7 дней"
-    720 -> "30 дней"
-    else -> "$hours ч"
-}
-
-private fun eventTypeLabel(eventType: String): String = when (eventType) {
-    "play_complete" -> "Полное прослушивание"
-    "skip" -> "Пропуск"
-    "repeat" -> "Повтор"
-    "like" -> "Лайк"
-    "dislike" -> "Дизлайк"
-    else -> eventType.ifBlank { "Событие" }
-}
-
-private fun formatMinutes(minutes: Double): String {
-    val safeMinutes = if (minutes.isFinite() && minutes > 0.0) minutes else 0.0
-    val totalMinutes = safeMinutes.roundToInt().coerceAtLeast(0)
-    val hours = totalMinutes / 60
-    val remainingMinutes = totalMinutes % 60
-    return if (hours <= 0) {
-        "$remainingMinutes мин"
-    } else {
-        "$hours ч $remainingMinutes мин"
-    }
-}
-
 private fun formatPercent(rate: Double): String {
     val safeRate = if (rate.isFinite()) rate else 0.0
     return "${(safeRate * 100).roundToInt()}%"
@@ -1261,7 +1251,6 @@ private fun formatTimestamp(raw: String): String {
     }
     return value
 }
-
 private fun formatShortDate(raw: String): String {
     val value = raw.trim()
     if (value.isEmpty()) return "—"
@@ -1277,17 +1266,4 @@ private fun formatShortDate(raw: String): String {
         }
     }
     return value
-}
-
-private fun plural(count: Int, one: String, few: String, many: String): String {
-    val safe = count.coerceAtLeast(0)
-    val mod100 = safe % 100
-    val mod10 = safe % 10
-    val word = when {
-        mod100 in 11..14 -> many
-        mod10 == 1 -> one
-        mod10 in 2..4 -> few
-        else -> many
-    }
-    return "$safe $word"
 }

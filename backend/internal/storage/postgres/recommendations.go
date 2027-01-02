@@ -2,11 +2,13 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,8 +20,43 @@ import (
 
 var _ recommendation.Repository = (*Store)(nil)
 
+const (
+	defaultImpressionCooldown = 24 * time.Hour
+)
+
+var impressionCooldowns sync.Map
+
 type rowQuerier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// SetImpressionCooldown configures how long recently served impressions stay
+// in the recommendation cooldown window. Non-positive values restore the
+// 24-hour default.
+func (s *Store) SetImpressionCooldown(cooldown time.Duration) {
+	if s == nil {
+		return
+	}
+	if cooldown <= 0 {
+		cooldown = defaultImpressionCooldown
+	}
+	impressionCooldowns.Store(s, cooldown)
+}
+
+// SetRecentServedCooldown is an alias for SetImpressionCooldown.
+func (s *Store) SetRecentServedCooldown(cooldown time.Duration) {
+	s.SetImpressionCooldown(cooldown)
+}
+
+func (s *Store) impressionCooldown() time.Duration {
+	if s != nil {
+		if value, ok := impressionCooldowns.Load(s); ok {
+			if cooldown, ok := value.(time.Duration); ok && cooldown > 0 {
+				return cooldown
+			}
+		}
+	}
+	return defaultImpressionCooldown
 }
 
 // LoadDataset returns the bounded snapshot needed by recommendation.Service.
@@ -40,6 +77,8 @@ func (s *Store) LoadDataset(
 		Tracks:           make([]recommendation.TrackRecord, 0),
 		SimilarEdges:     make([]domain.SimilarTrackEdge, 0),
 		Playlists:        make([]recommendation.PlaylistRecord, 0),
+		UserDislikes:     make([]recommendation.UserDislikeRecord, 0),
+		RecentServed:     make([]recommendation.ServedTrackRecord, 0),
 		ListenedTrackIDs: make(map[uuid.UUID]struct{}),
 	}
 
@@ -71,7 +110,7 @@ func (s *Store) LoadDataset(
 
 	eventCutoff := now.Add(-domain.RecoProfileHorizonDays * 24 * time.Hour)
 	eventRows, err := s.pool.Query(ctx, `
-		SELECT user_id, track_id, event_type, created_at
+		SELECT user_id, track_id, event_type, created_at, listened_ms, duration_ms
 		FROM listening_events
 		WHERE created_at >= $1 AND created_at <= $2
 		ORDER BY created_at ASC, id ASC
@@ -84,7 +123,14 @@ func (s *Store) LoadDataset(
 			record    recommendation.EventRecord
 			eventType string
 		)
-		if err := eventRows.Scan(&record.UserID, &record.TrackID, &eventType, &record.OccurredAt); err != nil {
+		if err := eventRows.Scan(
+			&record.UserID,
+			&record.TrackID,
+			&eventType,
+			&record.OccurredAt,
+			&record.ListenedMs,
+			&record.DurationMs,
+		); err != nil {
 			eventRows.Close()
 			return recommendation.Dataset{}, fmt.Errorf("scan recommendation event: %w", err)
 		}
@@ -120,7 +166,8 @@ func (s *Store) LoadDataset(
 	listenedRows.Close()
 
 	trackRows, err := s.pool.Query(ctx, `
-		SELECT id, artist, title, album, duration_sec, cover_url
+		SELECT id, artist_id, artist, title, album, duration_sec, cover_url,
+		       genres, tags, COALESCE(release_year, 0), popularity, updated_at
 		FROM tracks
 		ORDER BY id ASC
 	`)
@@ -133,11 +180,17 @@ func (s *Store) LoadDataset(
 		track.Sources = make([]domain.TrackSource, 0)
 		if err := trackRows.Scan(
 			&track.ID,
+			&track.ArtistID,
 			&track.Artist,
 			&track.Title,
 			&track.Album,
 			&track.DurationSec,
 			&track.CoverURL,
+			&track.Genres,
+			&track.Tags,
+			&track.ReleaseYear,
+			&track.Popularity,
+			&track.UpdatedAt,
 		); err != nil {
 			trackRows.Close()
 			return recommendation.Dataset{}, fmt.Errorf("scan recommendation track: %w", err)
@@ -270,6 +323,70 @@ func (s *Store) LoadDataset(
 		return recommendation.Dataset{}, fmt.Errorf("iterate playlist tracks: %w", err)
 	}
 	playlistTrackRows.Close()
+
+	dislikeRows, err := s.pool.Query(ctx, `
+		SELECT user_id, track_id, COALESCE(artist_id, ''),
+		       COALESCE(song_key, ''), COALESCE(external_id, ''), created_at
+		FROM user_dislikes
+		ORDER BY created_at ASC, user_id ASC
+	`)
+	if err != nil {
+		return recommendation.Dataset{}, fmt.Errorf("load recommendation dislikes: %w", err)
+	}
+	for dislikeRows.Next() {
+		var (
+			record     recommendation.UserDislikeRecord
+			trackID    *uuid.UUID
+			artistID   string
+			songKey    string
+			externalID string
+		)
+		if err := dislikeRows.Scan(
+			&record.UserID,
+			&trackID,
+			&artistID,
+			&songKey,
+			&externalID,
+			&record.CreatedAt,
+		); err != nil {
+			dislikeRows.Close()
+			return recommendation.Dataset{}, fmt.Errorf("scan recommendation dislike: %w", err)
+		}
+		record.TrackID = trackID
+		record.ArtistID = artistID
+		record.SongKey = songKey
+		record.ExternalID = externalID
+		dataset.UserDislikes = append(dataset.UserDislikes, record)
+	}
+	if err := dislikeRows.Err(); err != nil {
+		dislikeRows.Close()
+		return recommendation.Dataset{}, fmt.Errorf("iterate recommendation dislikes: %w", err)
+	}
+	dislikeRows.Close()
+
+	servedCutoff := now.Add(-s.impressionCooldown())
+	servedRows, err := s.pool.Query(ctx, `
+		SELECT track_id, artist, title
+		FROM recommendation_impressions
+		WHERE user_id = $1 AND shown_at >= $2 AND shown_at <= $3
+		ORDER BY shown_at DESC, id DESC
+	`, userID, servedCutoff, now)
+	if err != nil {
+		return recommendation.Dataset{}, fmt.Errorf("load recent served recommendations: %w", err)
+	}
+	for servedRows.Next() {
+		var record recommendation.ServedTrackRecord
+		if err := servedRows.Scan(&record.TrackID, &record.Artist, &record.Title); err != nil {
+			servedRows.Close()
+			return recommendation.Dataset{}, fmt.Errorf("scan recent served recommendation: %w", err)
+		}
+		dataset.RecentServed = append(dataset.RecentServed, record)
+	}
+	if err := servedRows.Err(); err != nil {
+		servedRows.Close()
+		return recommendation.Dataset{}, fmt.Errorf("iterate recent served recommendations: %w", err)
+	}
+	servedRows.Close()
 
 	return dataset, nil
 }
@@ -654,8 +771,9 @@ func (s *Store) SaveArtistRelations(
 	return nil
 }
 
-// RecommendationStats aggregates impression/outcome quality by bucket and
-// graph provider for the requested day window.
+// RecommendationStats aggregates impression/outcome quality for the requested
+// UTC calendar-day window, including summary, daily, bucket/provider groups
+// and top recommended tracks.
 func (s *Store) RecommendationStats(
 	ctx context.Context,
 	days int,
@@ -668,9 +786,74 @@ func (s *Store) RecommendationStats(
 		now = time.Now().UTC()
 	}
 	now = now.UTC()
-	cutoff := now.Add(-time.Duration(days) * 24 * time.Hour)
+	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	from := today.AddDate(0, 0, -(days - 1))
+	to := now
 
-	rows, err := s.pool.Query(ctx, `
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{
+		IsoLevel:   pgx.RepeatableRead,
+		AccessMode: pgx.ReadOnly,
+	})
+	if err != nil {
+		return domain.RecoStats{}, fmt.Errorf("begin recommendation stats transaction: %w", err)
+	}
+	defer func() {
+		_ = tx.Rollback(ctx)
+	}()
+
+	stats := domain.RecoStats{
+		GeneratedAt: now,
+		Period: domain.AdminPeriod{
+			Days: days,
+			From: from,
+			To:   to,
+		},
+		Days:      days,
+		Daily:     make([]domain.RecoDailyStat, 0, days),
+		Groups:    make([]domain.RecoStatsGroup, 0),
+		TopTracks: make([]domain.RecoTopTrackStat, 0),
+	}
+
+	if err := tx.QueryRow(ctx, `
+		WITH imps AS (
+			SELECT id, user_id, track_id
+			FROM recommendation_impressions
+			WHERE shown_at >= $1 AND shown_at <= $2
+		)
+		SELECT
+			(SELECT count(*) FROM imps),
+			(SELECT count(DISTINCT user_id) FROM imps),
+			(SELECT count(DISTINCT track_id) FROM imps),
+			(SELECT count(*) FROM listening_events e JOIN imps i ON i.id = e.recommendation_id
+				WHERE e.created_at >= $1 AND e.created_at <= $2 AND e.event_type = 'play_complete'),
+			(SELECT count(*) FROM listening_events e JOIN imps i ON i.id = e.recommendation_id
+				WHERE e.created_at >= $1 AND e.created_at <= $2 AND e.event_type = 'skip'),
+			(SELECT count(*) FROM listening_events e JOIN imps i ON i.id = e.recommendation_id
+				WHERE e.created_at >= $1 AND e.created_at <= $2 AND e.event_type = 'like'),
+			(SELECT count(*) FROM listening_events e JOIN imps i ON i.id = e.recommendation_id
+				WHERE e.created_at >= $1 AND e.created_at <= $2 AND e.event_type = 'dislike')
+	`, from, to).Scan(
+		&stats.Summary.Impressions,
+		&stats.Summary.UniqueUsers,
+		&stats.Summary.UniqueTracks,
+		&stats.Summary.PlayComplete,
+		&stats.Summary.Skips,
+		&stats.Summary.Likes,
+		&stats.Summary.Dislikes,
+	); err != nil {
+		return domain.RecoStats{}, fmt.Errorf("query recommendation stats summary: %w", err)
+	}
+	setRecoRates(
+		stats.Summary.Impressions,
+		stats.Summary.PlayComplete,
+		stats.Summary.Skips,
+		stats.Summary.Likes,
+		&stats.Summary.CompletionRate,
+		&stats.Summary.SkipRate,
+		&stats.Summary.LikeRate,
+	)
+
+	groupRows, err := tx.Query(ctx, `
 		WITH imps AS (
 			SELECT id, source_bucket, graph_provider
 			FROM recommendation_impressions
@@ -707,20 +890,17 @@ func (s *Store) RecommendationStats(
 		       ON ev.source_bucket = ia.source_bucket
 		      AND ev.graph_provider = ia.graph_provider
 		ORDER BY ia.source_bucket ASC, ia.graph_provider ASC
-	`, cutoff, now)
+	`, from, to)
 	if err != nil {
 		return domain.RecoStats{}, fmt.Errorf("query recommendation stats: %w", err)
 	}
-	defer rows.Close()
-
-	groups := make([]domain.RecoStatsGroup, 0)
-	for rows.Next() {
+	for groupRows.Next() {
 		var (
 			group        domain.RecoStatsGroup
 			sourceBucket string
 			provider     string
 		)
-		if err := rows.Scan(
+		if err := groupRows.Scan(
 			&sourceBucket,
 			&provider,
 			&group.Impressions,
@@ -733,25 +913,201 @@ func (s *Store) RecommendationStats(
 		}
 		group.SourceBucket = domain.RecoBucket(sourceBucket)
 		group.GraphProvider = domain.RecoProvider(provider)
-		if group.Impressions > 0 {
-			denominator := float64(group.Impressions)
-			group.CompletionRate = float64(group.PlayComplete) / denominator
-			group.SkipRate = float64(group.Skips) / denominator
-			group.LikeRate = float64(group.Likes) / denominator
-		}
-		groups = append(groups, group)
+		setRecoRates(
+			group.Impressions,
+			group.PlayComplete,
+			group.Skips,
+			group.Likes,
+			&group.CompletionRate,
+			&group.SkipRate,
+			&group.LikeRate,
+		)
+		stats.Groups = append(stats.Groups, group)
 	}
-	if err := rows.Err(); err != nil {
+	if err := groupRows.Err(); err != nil {
+		groupRows.Close()
 		return domain.RecoStats{}, fmt.Errorf("iterate recommendation stats: %w", err)
 	}
+	groupRows.Close()
 
-	sort.SliceStable(groups, func(i, j int) bool {
-		if groups[i].SourceBucket != groups[j].SourceBucket {
-			return groups[i].SourceBucket < groups[j].SourceBucket
+	sort.SliceStable(stats.Groups, func(i, j int) bool {
+		if stats.Groups[i].SourceBucket != stats.Groups[j].SourceBucket {
+			return stats.Groups[i].SourceBucket < stats.Groups[j].SourceBucket
 		}
-		return groups[i].GraphProvider < groups[j].GraphProvider
+		return stats.Groups[i].GraphProvider < stats.Groups[j].GraphProvider
 	})
-	return domain.RecoStats{Days: days, Groups: groups}, nil
+
+	dailyRows, err := tx.Query(ctx, `
+		WITH day_series AS (
+			SELECT generate_series(
+				($1::timestamptz AT TIME ZONE 'UTC')::date,
+				($2::timestamptz AT TIME ZONE 'UTC')::date,
+				interval '1 day'
+			)::date AS day
+		),
+		imps AS (
+			SELECT id, shown_at
+			FROM recommendation_impressions
+			WHERE shown_at >= $1 AND shown_at <= $2
+		),
+		imp_daily AS (
+			SELECT (shown_at AT TIME ZONE 'UTC')::date AS day, count(*)::int AS impressions
+			FROM imps
+			GROUP BY 1
+		),
+		ev_daily AS (
+			SELECT
+				(i.shown_at AT TIME ZONE 'UTC')::date AS day,
+				count(*) FILTER (WHERE e.event_type = 'play_complete')::int AS play_complete,
+				count(*) FILTER (WHERE e.event_type = 'skip')::int AS skips,
+				count(*) FILTER (WHERE e.event_type = 'like')::int AS likes,
+				count(*) FILTER (WHERE e.event_type = 'dislike')::int AS dislikes
+			FROM imps i
+			JOIN listening_events e ON e.recommendation_id = i.id
+			WHERE e.created_at >= $1 AND e.created_at <= $2
+			GROUP BY 1
+		)
+		SELECT
+			to_char(ds.day, 'YYYY-MM-DD'),
+			COALESCE(i.impressions, 0),
+			COALESCE(ev.play_complete, 0),
+			COALESCE(ev.skips, 0),
+			COALESCE(ev.likes, 0),
+			COALESCE(ev.dislikes, 0)
+		FROM day_series ds
+		LEFT JOIN imp_daily i ON i.day = ds.day
+		LEFT JOIN ev_daily ev ON ev.day = ds.day
+		ORDER BY ds.day ASC
+	`, from, to)
+	if err != nil {
+		return domain.RecoStats{}, fmt.Errorf("query recommendation stats daily: %w", err)
+	}
+	for dailyRows.Next() {
+		var item domain.RecoDailyStat
+		if err := dailyRows.Scan(
+			&item.Date,
+			&item.Impressions,
+			&item.PlayComplete,
+			&item.Skips,
+			&item.Likes,
+			&item.Dislikes,
+		); err != nil {
+			dailyRows.Close()
+			return domain.RecoStats{}, fmt.Errorf("scan recommendation stats daily: %w", err)
+		}
+		stats.Daily = append(stats.Daily, item)
+	}
+	if err := dailyRows.Err(); err != nil {
+		dailyRows.Close()
+		return domain.RecoStats{}, fmt.Errorf("iterate recommendation stats daily: %w", err)
+	}
+	dailyRows.Close()
+
+	topRows, err := tx.Query(ctx, `
+		WITH imps AS (
+			SELECT id, track_id, artist, title, rank_position
+			FROM recommendation_impressions
+			WHERE shown_at >= $1 AND shown_at <= $2
+		),
+		imp_agg AS (
+			SELECT
+				track_id,
+				artist,
+				title,
+				count(*)::int AS impressions,
+				COALESCE(avg(rank_position), 0)::double precision AS average_rank
+			FROM imps
+			GROUP BY track_id, artist, title
+		),
+		ev_agg AS (
+			SELECT
+				i.track_id,
+				i.artist,
+				i.title,
+				count(*) FILTER (WHERE e.event_type = 'play_complete')::int AS play_complete,
+				count(*) FILTER (WHERE e.event_type = 'skip')::int AS skips,
+				count(*) FILTER (WHERE e.event_type = 'like')::int AS likes,
+				count(*) FILTER (WHERE e.event_type = 'dislike')::int AS dislikes
+			FROM imps i
+			JOIN listening_events e ON e.recommendation_id = i.id
+			WHERE e.created_at >= $1 AND e.created_at <= $2
+			GROUP BY i.track_id, i.artist, i.title
+		)
+		SELECT
+			ia.track_id,
+			ia.artist,
+			ia.title,
+			ia.impressions,
+			COALESCE(ev.play_complete, 0),
+			COALESCE(ev.skips, 0),
+			COALESCE(ev.likes, 0),
+			COALESCE(ev.dislikes, 0),
+			ia.average_rank
+		FROM imp_agg ia
+		LEFT JOIN ev_agg ev
+		       ON ev.track_id IS NOT DISTINCT FROM ia.track_id
+		      AND ev.artist = ia.artist
+		      AND ev.title = ia.title
+		ORDER BY ia.impressions DESC, COALESCE(ev.play_complete, 0) DESC,
+		         ia.artist ASC, ia.title ASC, ia.track_id ASC NULLS LAST
+		LIMIT 10
+	`, from, to)
+	if err != nil {
+		return domain.RecoStats{}, fmt.Errorf("query recommendation stats top tracks: %w", err)
+	}
+	for topRows.Next() {
+		var item domain.RecoTopTrackStat
+		if err := topRows.Scan(
+			&item.TrackID,
+			&item.Artist,
+			&item.Title,
+			&item.Impressions,
+			&item.PlayComplete,
+			&item.Skips,
+			&item.Likes,
+			&item.Dislikes,
+			&item.AverageRank,
+		); err != nil {
+			topRows.Close()
+			return domain.RecoStats{}, fmt.Errorf("scan recommendation stats top track: %w", err)
+		}
+		setRecoRates(
+			item.Impressions,
+			item.PlayComplete,
+			item.Skips,
+			item.Likes,
+			&item.CompletionRate,
+			&item.SkipRate,
+			&item.LikeRate,
+		)
+		stats.TopTracks = append(stats.TopTracks, item)
+	}
+	if err := topRows.Err(); err != nil {
+		topRows.Close()
+		return domain.RecoStats{}, fmt.Errorf("iterate recommendation stats top tracks: %w", err)
+	}
+	topRows.Close()
+
+	if err := tx.Commit(ctx); err != nil {
+		return domain.RecoStats{}, fmt.Errorf("commit recommendation stats transaction: %w", err)
+	}
+	return stats, nil
+}
+
+func setRecoRates(
+	impressions, playComplete, skips, likes int,
+	completionRate, skipRate, likeRate *float64,
+) {
+	if impressions <= 0 {
+		*completionRate = 0
+		*skipRate = 0
+		*likeRate = 0
+		return
+	}
+	denominator := float64(impressions)
+	*completionRate = float64(playComplete) / denominator
+	*skipRate = float64(skips) / denominator
+	*likeRate = float64(likes) / denominator
 }
 
 // ResolveImpression returns a valid impression owned by userID whose optional
@@ -839,6 +1195,7 @@ func (s *Store) IngestEventsWithRecommendation(
 
 	attributions := make([]domain.RecoAttribution, len(events))
 	for i, event := range events {
+		eventType := domain.NormalizeEventType(event.EventType)
 		var storedRecommendationID *uuid.UUID
 		if event.RecommendationID != nil && *event.RecommendationID != uuid.Nil {
 			impression, valid, resolveErr := resolveImpression(
@@ -863,22 +1220,31 @@ func (s *Store) IngestEventsWithRecommendation(
 		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO listening_events (
-				user_id, track_id, event_type, listen_percent, created_at, recommendation_id
+				user_id, track_id, event_type, listen_percent, listened_ms, duration_ms,
+				created_at, recommendation_id, session_id
 			)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		`,
 			userID,
 			event.TrackID,
-			string(event.EventType),
+			string(eventType),
 			event.ListenPercent,
+			event.ListenedMs,
+			event.DurationMs,
 			event.OccurredAt,
 			uuidPtrArg(storedRecommendationID),
+			uuidPtrArg(event.SessionID),
 		)
 		if err != nil {
 			if isForeignKeyViolationOn(err, "listening_events_track_id_fkey") {
 				return nil, domain.ErrTrackNotFound
 			}
 			return nil, fmt.Errorf("insert listening event: %w", err)
+		}
+		if eventType == domain.EventDislike {
+			if err := addTrackDislike(ctx, tx, userID, event.TrackID, time.Now().UTC()); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -939,6 +1305,11 @@ func (s *Store) SetReactionWithRecommendation(
 			}
 			return domain.RecoAttribution{}, fmt.Errorf("upsert track reaction: %w", err)
 		}
+		if reaction == domain.ReactionDislike {
+			if err := addTrackDislike(ctx, tx, userID, trackID, time.Now().UTC()); err != nil {
+				return domain.RecoAttribution{}, err
+			}
+		}
 	}
 
 	attribution := domain.RecoAttribution{}
@@ -984,4 +1355,285 @@ func (s *Store) SetReactionWithRecommendation(
 		return domain.RecoAttribution{}, fmt.Errorf("commit reaction transaction: %w", err)
 	}
 	return attribution, nil
+}
+
+func addTrackDislike(
+	ctx context.Context,
+	tx pgx.Tx,
+	userID, trackID uuid.UUID,
+	createdAt time.Time,
+) error {
+	var (
+		artist     string
+		title      string
+		artistID   string
+		externalID string
+	)
+	err := tx.QueryRow(ctx, `
+		SELECT
+			t.artist,
+			t.title,
+			CASE
+				WHEN btrim(t.artist_id) <> '' THEN t.artist_id
+				ELSE lower(btrim(t.artist))
+			END,
+			COALESCE(yt.external_id, '')
+		FROM tracks t
+		LEFT JOIN LATERAL (
+			SELECT ts.external_id
+			FROM track_sources ts
+			WHERE ts.track_id = t.id
+			  AND ts.provider = 'yt_music'
+			  AND btrim(ts.external_id) <> ''
+			ORDER BY ts.is_verified DESC, ts.created_at ASC, ts.external_id ASC
+			LIMIT 1
+		) yt ON true
+		WHERE t.id = $1
+	`, trackID).Scan(&artist, &title, &artistID, &externalID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.ErrTrackNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("load disliked track metadata: %w", err)
+	}
+	artistID = strings.TrimSpace(artistID)
+	externalID = strings.TrimSpace(externalID)
+	songKey := recommendation.NormalizeSongKey(artist, title)
+
+	var (
+		songKeyArg    any
+		externalIDArg any
+	)
+	if songKey != "" {
+		songKeyArg = songKey
+	}
+	if externalID != "" {
+		externalIDArg = externalID
+	}
+	_, err = tx.Exec(ctx, `
+		INSERT INTO user_dislikes (user_id, track_id, song_key, external_id, created_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT DO NOTHING
+	`, userID, trackID, songKeyArg, externalIDArg, createdAt.UTC())
+	if err != nil {
+		if isForeignKeyViolationOn(err, "user_dislikes_user_id_fkey") {
+			return domain.ErrUserNotFound
+		}
+		return fmt.Errorf("insert track dislike: %w", err)
+	}
+	if artistID == "" {
+		return nil
+	}
+
+	var dislikeCount int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(DISTINCT d.track_id)
+		FROM user_dislikes d
+		JOIN tracks t ON t.id = d.track_id
+		WHERE d.user_id = $1
+		  AND d.track_id IS NOT NULL
+		  AND (
+		      CASE
+		          WHEN btrim(t.artist_id) <> '' THEN t.artist_id
+		          ELSE lower(btrim(t.artist))
+		      END
+		  ) = $2
+	`, userID, artistID).Scan(&dislikeCount); err != nil {
+		return fmt.Errorf("count artist dislikes: %w", err)
+	}
+	if dislikeCount >= 3 {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO user_dislikes (user_id, artist_id, created_at)
+			VALUES ($1, $2, $3)
+			ON CONFLICT DO NOTHING
+		`, userID, artistID, createdAt.UTC())
+		if err != nil {
+			if isForeignKeyViolationOn(err, "user_dislikes_user_id_fkey") {
+				return domain.ErrUserNotFound
+			}
+			return fmt.Errorf("insert artist dislike: %w", err)
+		}
+	}
+	return nil
+}
+
+// BanArtist permanently adds an explicit artist-wide dislike for the user.
+func (s *Store) BanArtist(ctx context.Context, userID uuid.UUID, artistID string) error {
+	if userID == uuid.Nil {
+		return fmt.Errorf("%w: user_id is required", domain.ErrValidation)
+	}
+	artistID = strings.TrimSpace(artistID)
+	if artistID == "" {
+		return fmt.Errorf("%w: artist_id is required", domain.ErrValidation)
+	}
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO user_dislikes (user_id, artist_id, created_at)
+		VALUES ($1, $2, now())
+		ON CONFLICT DO NOTHING
+	`, userID, artistID)
+	if err != nil {
+		if isForeignKeyViolationOn(err, "user_dislikes_user_id_fkey") {
+			return domain.ErrUserNotFound
+		}
+		return fmt.Errorf("insert explicit artist dislike: %w", err)
+	}
+	return nil
+}
+
+// LookupTrackIDByExternalID resolves a provider external id to the canonical
+// track UUID.
+func (s *Store) LookupTrackIDByExternalID(
+	ctx context.Context,
+	externalID string,
+) (uuid.UUID, bool, error) {
+	externalID = strings.TrimSpace(externalID)
+	if externalID == "" {
+		return uuid.Nil, false, nil
+	}
+	var trackID uuid.UUID
+	err := s.pool.QueryRow(ctx, `
+		SELECT track_id
+		FROM track_sources
+		WHERE external_id = $1
+		ORDER BY created_at ASC, id ASC
+		LIMIT 1
+	`, externalID).Scan(&trackID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return uuid.Nil, false, nil
+	}
+	if err != nil {
+		return uuid.Nil, false, fmt.Errorf("lookup track by external id: %w", err)
+	}
+	return trackID, true, nil
+}
+
+// LoadTracksByIDs loads a small set of tracks for live session updates.
+func (s *Store) LoadTracksByIDs(
+	ctx context.Context,
+	trackIDs []uuid.UUID,
+) ([]recommendation.TrackRecord, error) {
+	if len(trackIDs) == 0 {
+		return []recommendation.TrackRecord{}, nil
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT id, artist_id, artist, title, album, duration_sec, cover_url,
+		       genres, tags, COALESCE(release_year, 0), popularity, updated_at
+		FROM tracks
+		WHERE id = ANY($1)
+		ORDER BY id ASC
+	`, trackIDs)
+	if err != nil {
+		return nil, fmt.Errorf("load tracks by ids: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]recommendation.TrackRecord, 0, len(trackIDs))
+	for rows.Next() {
+		var track recommendation.TrackRecord
+		track.Sources = make([]domain.TrackSource, 0)
+		if err := rows.Scan(
+			&track.ID,
+			&track.ArtistID,
+			&track.Artist,
+			&track.Title,
+			&track.Album,
+			&track.DurationSec,
+			&track.CoverURL,
+			&track.Genres,
+			&track.Tags,
+			&track.ReleaseYear,
+			&track.Popularity,
+			&track.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan track by id: %w", err)
+		}
+		out = append(out, track)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate tracks by ids: %w", err)
+	}
+	return out, nil
+}
+
+// ListUserIDs returns all users for periodic taste-profile recalculation.
+func (s *Store) ListUserIDs(ctx context.Context) ([]uuid.UUID, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id FROM users ORDER BY created_at ASC, id ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list user ids: %w", err)
+	}
+	defer rows.Close()
+
+	out := make([]uuid.UUID, 0)
+	for rows.Next() {
+		var id uuid.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scan user id: %w", err)
+		}
+		out = append(out, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate user ids: %w", err)
+	}
+	return out, nil
+}
+
+// SaveUserProfile upserts aggregated top genres/artists and recent seeds.
+func (s *Store) SaveUserProfile(
+	ctx context.Context,
+	userID uuid.UUID,
+	topGenres, topArtists map[string]float64,
+	recentSeeds []uuid.UUID,
+	updatedAt time.Time,
+) error {
+	if userID == uuid.Nil {
+		return fmt.Errorf("%w: user_id is required", domain.ErrValidation)
+	}
+	if topGenres == nil {
+		topGenres = map[string]float64{}
+	}
+	if topArtists == nil {
+		topArtists = map[string]float64{}
+	}
+	if recentSeeds == nil {
+		recentSeeds = []uuid.UUID{}
+	}
+	genresJSON, err := json.Marshal(topGenres)
+	if err != nil {
+		return fmt.Errorf("marshal top genres: %w", err)
+	}
+	artistsJSON, err := json.Marshal(topArtists)
+	if err != nil {
+		return fmt.Errorf("marshal top artists: %w", err)
+	}
+	seedStrings := make([]string, 0, len(recentSeeds))
+	for _, id := range recentSeeds {
+		if id != uuid.Nil {
+			seedStrings = append(seedStrings, id.String())
+		}
+	}
+	seedsJSON, err := json.Marshal(seedStrings)
+	if err != nil {
+		return fmt.Errorf("marshal recent seeds: %w", err)
+	}
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	_, err = s.pool.Exec(ctx, `
+		INSERT INTO user_profiles (user_id, top_genres, top_artists, recent_seeds, updated_at)
+		VALUES ($1, $2::jsonb, $3::jsonb, $4::jsonb, $5)
+		ON CONFLICT (user_id) DO UPDATE SET
+			top_genres = EXCLUDED.top_genres,
+			top_artists = EXCLUDED.top_artists,
+			recent_seeds = EXCLUDED.recent_seeds,
+			updated_at = EXCLUDED.updated_at
+	`, userID, string(genresJSON), string(artistsJSON), string(seedsJSON), updatedAt.UTC())
+	if err != nil {
+		if isForeignKeyViolationOn(err, "user_profiles_user_id_fkey") {
+			return domain.ErrUserNotFound
+		}
+		return fmt.Errorf("save user profile: %w", err)
+	}
+	return nil
 }

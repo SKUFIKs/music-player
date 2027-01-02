@@ -23,6 +23,9 @@ class BackendAudioSourceProvider(
     }
 
     override suspend fun resolveAudioSource(track: Track): ResolvedAudioStream {
+        if (musicRepository.isTrackBlocked(track)) {
+            throw blockedTrackException()
+        }
         val baseUrl = settingsRepository.serverUrl().trimEnd('/')
         val trackId = track.id?.trim()?.takeIf(String::isNotEmpty)
         if (trackId != null) {
@@ -74,6 +77,12 @@ class BackendAudioSourceProvider(
             coverUrl = match.coverUrl.ifBlank { track.coverUrl },
             likedAt = track.likedAt,
         )
+        // Deezer metadata may only be matched to a YouTube Music candidate at
+        // playback time. Re-check the matched identity so a disliked song or an
+        // explicitly banned artist cannot leak through the match.
+        if (musicRepository.isTrackBlocked(resolvedTrack)) {
+            throw blockedTrackException()
+        }
         return streamResult(
             url = "$baseUrl/api/v1/stream/$videoId",
             track = resolvedTrack,
@@ -94,4 +103,7 @@ class BackendAudioSourceProvider(
             candidates = listOf(AudioStreamOption(url = url)),
         )
     }
+
+    private fun blockedTrackException(): AudioSourceException =
+        AudioSourceException("Трек недоступен: он находится в чёрном списке")
 }

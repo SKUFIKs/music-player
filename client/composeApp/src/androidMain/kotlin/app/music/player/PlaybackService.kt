@@ -2,6 +2,7 @@ package app.music.player
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -28,8 +29,12 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import app.music.R
+import app.music.MainActivity
 import app.music.data.api.AuthorizedHttpClient
+import app.music.domain.AppLanguage
 import app.music.domain.MusicRepository
+import app.music.domain.SettingsRepository
+import app.music.ui.stringsFor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -47,13 +52,16 @@ class PlaybackService : MediaSessionService() {
     private val musicRepository: MusicRepository by lazy {
         GlobalContext.get().get()
     }
+    private val settingsRepository: SettingsRepository by lazy {
+        GlobalContext.get().get()
+    }
 
     @Volatile
-    private var likeRequestInFlight = false
+    private var reactionRequestInFlight = false
 
     override fun onCreate() {
         super.onCreate()
-        ensureNotificationChannel()
+        ensureNotificationChannel(currentLanguage())
 
         // DefaultDataSource routes file:// downloads through FileDataSource and
         // only HTTP(S) relays through the authorized OkHttp client (Bearer JWT
@@ -69,9 +77,9 @@ class PlaybackService : MediaSessionService() {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 30_000,
-                /* maxBufferMs = */ 60_000,
-                /* bufferForPlaybackMs = */ 2_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 5_000,
+                /* maxBufferMs = */ 90_000,
+                /* bufferForPlaybackMs = */ 4_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 8_000,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -116,6 +124,7 @@ class PlaybackService : MediaSessionService() {
             override fun hasPreviousMediaItem(): Boolean = true
         }
         val session = MediaSession.Builder(this, sessionPlayer)
+            .setSessionActivity(createOpenAppPendingIntent())
             .setCallback(TransportCallback())
             .build()
         mediaSession = session
@@ -137,9 +146,26 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun updateMediaButtonLayout(state: PlaybackLikeState) {
+        ensureNotificationChannel(state.language)
         val layout = buildMediaButtonLayout(state)
         mediaSession?.setMediaButtonPreferences(layout)
         mediaSession?.setCustomLayout(layout)
+    }
+
+    private fun currentLanguage(): AppLanguage = runCatching {
+        settingsRepository.language()
+    }.getOrDefault(AppLanguage.RUSSIAN)
+
+    private fun createOpenAppPendingIntent(): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = playbackOpenAppIntentFlags()
+        }
+        return PendingIntent.getActivity(
+            this,
+            0,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
@@ -165,16 +191,17 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 
-    private fun ensureNotificationChannel() {
+    private fun ensureNotificationChannel(language: AppLanguage) {
         val manager = getSystemService(NotificationManager::class.java)
-        if (manager.getNotificationChannel(PLAYBACK_CHANNEL_ID) == null) {
-            val channel = NotificationChannel(
-                PLAYBACK_CHANNEL_ID,
-                getString(R.string.playback_channel_name),
-                NotificationManager.IMPORTANCE_LOW,
-            )
-            manager.createNotificationChannel(channel)
-        }
+        val channelName = stringsFor(language).player.notificationChannelName
+        val existing = manager.getNotificationChannel(PLAYBACK_CHANNEL_ID)
+        if (existing?.name == channelName) return
+        val channel = NotificationChannel(
+            PLAYBACK_CHANNEL_ID,
+            channelName,
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        manager.createNotificationChannel(channel)
     }
 
     private inner class TransportCallback : MediaSession.Callback {
@@ -188,6 +215,7 @@ class PlaybackService : MediaSessionService() {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS
                 .buildUpon()
                 .add(TOGGLE_LIKE_COMMAND)
+                .add(DISLIKE_AND_SKIP_COMMAND)
                 .build()
             val playerCommands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
                 .buildUpon()
@@ -222,20 +250,32 @@ class PlaybackService : MediaSessionService() {
                 }
                 return Futures.immediateFuture(SessionResult(code))
             }
+            if (customCommand.customAction == ACTION_DISLIKE_AND_SKIP) {
+                val handled = PlaybackNavigationDispatcher.requestDislikeAndSkip() ||
+                    dislikeAndSkipInBackground()
+                val code = if (handled) {
+                    SessionResult.RESULT_SUCCESS
+                } else {
+                    SessionResult.RESULT_ERROR_NOT_SUPPORTED
+                }
+                return Futures.immediateFuture(SessionResult(code))
+            }
             return super.onCustomCommand(session, controller, customCommand, args)
         }
 
         private fun toggleLikeInBackground(): Boolean {
             val state = PlaybackNavigationDispatcher.currentLikeState()
             val trackId = state.trackId?.takeIf(String::isNotBlank) ?: return false
-            if (!state.enabled || likeRequestInFlight) return false
-            likeRequestInFlight = true
+            if (!state.enabled || reactionRequestInFlight) return false
+            reactionRequestInFlight = true
             val nextReaction = if (state.liked) 0 else 1
             PlaybackNavigationDispatcher.updateLikeState(
                 liked = nextReaction == 1,
+                disliked = false,
                 enabled = false,
                 trackId = trackId,
                 recommendationId = state.recommendationId,
+                language = state.language,
             )
             serviceScope.launch {
                 try {
@@ -244,23 +284,72 @@ class PlaybackService : MediaSessionService() {
                         reaction = nextReaction,
                         recommendationId = state.recommendationId,
                     )
-                    likeRequestInFlight = false
+                    reactionRequestInFlight = false
                     PlaybackNavigationDispatcher.updateLikeState(
                         liked = nextReaction == 1,
+                        disliked = false,
                         enabled = true,
                         trackId = trackId,
                         recommendationId = state.recommendationId,
+                        language = state.language,
                     )
                 } catch (cancelled: CancellationException) {
-                    likeRequestInFlight = false
+                    reactionRequestInFlight = false
                     throw cancelled
                 } catch (_: Throwable) {
-                    likeRequestInFlight = false
+                    reactionRequestInFlight = false
                     PlaybackNavigationDispatcher.updateLikeState(
                         liked = state.liked,
+                        disliked = state.disliked,
                         enabled = true,
                         trackId = trackId,
                         recommendationId = state.recommendationId,
+                        language = state.language,
+                    )
+                }
+            }
+            return true
+        }
+
+        private fun dislikeAndSkipInBackground(): Boolean {
+            val state = PlaybackNavigationDispatcher.currentLikeState()
+            val trackId = state.trackId?.takeIf(String::isNotBlank) ?: return false
+            if (!state.enabled || reactionRequestInFlight) return false
+            if (!PlaybackNavigationDispatcher.requestNext()) return false
+            reactionRequestInFlight = true
+            PlaybackNavigationDispatcher.updateLikeState(
+                liked = false,
+                disliked = true,
+                enabled = false,
+                trackId = trackId,
+                recommendationId = state.recommendationId,
+                language = state.language,
+            )
+            serviceScope.launch {
+                var saved = false
+                try {
+                    musicRepository.setReaction(
+                        trackId = trackId,
+                        reaction = -1,
+                        recommendationId = state.recommendationId,
+                    )
+                    saved = true
+                } catch (cancelled: CancellationException) {
+                    reactionRequestInFlight = false
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // The skip has already happened; keep the previous track state recoverable.
+                }
+                reactionRequestInFlight = false
+                val latest = PlaybackNavigationDispatcher.currentLikeState()
+                if (latest.trackId == trackId) {
+                    PlaybackNavigationDispatcher.updateLikeState(
+                        liked = false,
+                        disliked = saved,
+                        enabled = saved,
+                        trackId = trackId,
+                        recommendationId = state.recommendationId,
+                        language = state.language,
                     )
                 }
             }
@@ -303,17 +392,25 @@ class PlaybackService : MediaSessionService() {
 }
 
 private const val ACTION_TOGGLE_LIKE = "app.music.action.TOGGLE_LIKE"
-private val TOGGLE_LIKE_COMMAND = SessionCommand(ACTION_TOGGLE_LIKE, Bundle.EMPTY)
+private val TOGGLE_LIKE_COMMAND by lazy { SessionCommand(ACTION_TOGGLE_LIKE, Bundle.EMPTY) }
+private const val ACTION_DISLIKE_AND_SKIP = "app.music.action.DISLIKE_AND_SKIP"
+private val DISLIKE_AND_SKIP_COMMAND by lazy {
+    SessionCommand(ACTION_DISLIKE_AND_SKIP, Bundle.EMPTY)
+}
+
+internal fun playbackOpenAppIntentFlags(): Int =
+    Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
 
 private fun buildMediaButtonLayout(state: PlaybackLikeState): List<CommandButton> {
+    val strings = stringsFor(state.language).player
     val previous = CommandButton.Builder(CommandButton.ICON_PREVIOUS)
         .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS)
-        .setDisplayName("Предыдущий трек")
+        .setDisplayName(strings.notificationPrevious)
         .setSlots(CommandButton.SLOT_BACK)
         .build()
     val next = CommandButton.Builder(CommandButton.ICON_NEXT)
         .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT)
-        .setDisplayName("Следующий трек")
+        .setDisplayName(strings.notificationNext)
         .setSlots(CommandButton.SLOT_FORWARD)
         .build()
     val like = CommandButton.Builder(
@@ -326,13 +423,31 @@ private fun buildMediaButtonLayout(state: PlaybackLikeState): List<CommandButton
         .setSessionCommand(TOGGLE_LIKE_COMMAND)
         .setDisplayName(
             when {
-                !state.enabled -> "Нравится"
-                state.liked -> "Убрать из понравившихся"
-                else -> "Добавить в понравившиеся"
+                !state.enabled -> strings.notificationLike
+                state.liked -> strings.notificationUnlike
+                else -> strings.notificationLike
             },
         )
         .setEnabled(state.enabled)
         .setSlots(CommandButton.SLOT_FORWARD_SECONDARY)
         .build()
-    return listOf(previous, next, like)
+    val dislike = CommandButton.Builder(
+        if (state.disliked) {
+            CommandButton.ICON_THUMB_DOWN_FILLED
+        } else {
+            CommandButton.ICON_THUMB_DOWN_UNFILLED
+        },
+    )
+        .setSessionCommand(DISLIKE_AND_SKIP_COMMAND)
+        .setDisplayName(
+            if (state.disliked) {
+                strings.notificationDislikedAndSkipped
+            } else {
+                strings.notificationDislikeAndSkip
+            },
+        )
+        .setEnabled(state.enabled)
+        .setSlots(CommandButton.SLOT_BACK_SECONDARY)
+        .build()
+    return listOf(previous, next, like, dislike)
 }

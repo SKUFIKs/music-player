@@ -157,6 +157,38 @@ class EventSyncManagerTest {
     }
 
     @Test
+    fun flushSendsSoftSkipEventType() = runTest {
+        val harness = ApiTestHarness { request ->
+            val events = json.parseToJsonElement(request.body.asText())
+                .jsonObject.getValue("events").jsonArray
+            val event = events.single().jsonObject
+            assertEquals("soft_skip", event.getValue("event_type").jsonPrimitive.content)
+            assertEquals(47, event.getValue("listen_percent").jsonPrimitive.int)
+            respond(
+                content = """{"ingested":1}""",
+                status = HttpStatusCode.Accepted,
+                headers = jsonHeaders(),
+            )
+        }
+        try {
+            val queue = FakeEventQueue(
+                listOf(record(id = 1, eventType = "soft_skip", listenPercent = 47)),
+            )
+            val manager = EventSyncManager(
+                api = MusicApiClient(harness.httpClient, sessionStoreWithTokens()),
+                eventQueue = queue,
+                scope = backgroundScope,
+                databaseDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+
+            assertEquals(1, manager.flushNow())
+            assertEquals(0, queue.count())
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
     fun flushProcessesMultipleBatchesInOrder() = runTest {
         val harness = ApiTestHarness { request ->
             val events = json.parseToJsonElement(request.body.asText())

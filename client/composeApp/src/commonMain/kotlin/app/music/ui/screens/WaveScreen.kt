@@ -36,6 +36,8 @@ import app.music.domain.PlaybackStatus
 import app.music.domain.RecommendationItem
 import app.music.ui.AppUiState
 import app.music.ui.AppViewModel
+import app.music.ui.AppStrings
+import app.music.ui.LocalAppStrings
 import app.music.ui.components.InlineNoticeBanner
 import app.music.ui.components.TrackCover
 import app.music.ui.components.TrackRow
@@ -45,6 +47,7 @@ fun WaveScreen(
     uiState: AppUiState,
     viewModel: AppViewModel,
 ) {
+    val strings = LocalAppStrings.current
     val wave = uiState.wave
     val playback = uiState.playback
     val currentTrack = playback.currentTrack
@@ -61,12 +64,12 @@ fun WaveScreen(
         item(key = "wave-header") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Волна",
+                    text = strings.wave.title,
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Персональные рекомендации, которые продолжаются без остановки",
+                    text = strings.wave.subtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -98,7 +101,12 @@ fun WaveScreen(
                                 tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
                             Text(
-                                text = waveSubtitle(wave.isActive, currentItem, wave.coldStart),
+                                text = waveSubtitle(
+                                    wave.isActive,
+                                    currentItem,
+                                    wave.coldStart,
+                                    strings,
+                                ),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                             )
@@ -119,25 +127,30 @@ fun WaveScreen(
                         } else {
                             Icon(
                                 imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isPlaying) "Пауза" else "Запустить волну",
+                                contentDescription = if (isPlaying) {
+                                    strings.common.pause
+                                } else {
+                                    strings.wave.startWave
+                                },
                                 modifier = Modifier.size(48.dp),
                             )
                         }
                     }
                     Text(
                         text = when {
-                            wave.isLoading && !wave.isActive -> "Подбираем треки…"
-                            isPlaying -> "Пауза"
-                            isActiveWave && playback.status == PlaybackStatus.PAUSED -> "Продолжить волну"
-                            isActiveWave -> "Продолжить"
-                            else -> "Запустить волну"
+                            wave.isLoading && !wave.isActive -> strings.wave.pickingTracks
+                            isPlaying -> strings.common.pause
+                            isActiveWave && playback.status == PlaybackStatus.PAUSED ->
+                                strings.wave.continueWave
+                            isActiveWave -> strings.wave.resume
+                            else -> strings.wave.startWave
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     if (isActiveWave && playback.status == PlaybackStatus.LOADING) {
                         Text(
-                            text = "Загружаем следующий трек…",
+                            text = strings.wave.loadingNextTrack,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -166,7 +179,7 @@ fun WaveScreen(
                         onClick = viewModel::retryWave,
                         modifier = Modifier.align(Alignment.End),
                     ) {
-                        Text("Повторить")
+                        Text(strings.common.retry)
                     }
                 }
             }
@@ -180,7 +193,7 @@ fun WaveScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Сейчас в волне",
+                            text = strings.wave.currentTitle,
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -195,20 +208,24 @@ fun WaveScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = currentTrack.title.ifBlank { "Без названия" },
+                                    text = currentTrack.title.ifBlank {
+                                        strings.common.unnamedTrack
+                                    },
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 2,
                                 )
                                 Text(
-                                    text = currentTrack.artist.ifBlank { "Неизвестный исполнитель" },
+                                    text = currentTrack.artist.ifBlank {
+                                        strings.common.unknownArtist
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                 )
                                 if (currentItem != null) {
                                     Text(
-                                        text = "${sourceBucketLabel(currentItem.sourceBucket)} · ${currentItem.graphProvider}",
+                                        text = "${strings.wave.bucketLabel(currentItem.sourceBucket)} · ${currentItem.graphProvider}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -223,7 +240,7 @@ fun WaveScreen(
         if (wave.items.isNotEmpty() || wave.isActive) {
             item(key = "wave-upcoming-title") {
                 Text(
-                    text = "Далее в волне",
+                    text = strings.wave.nextTitle,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(top = 4.dp),
@@ -241,9 +258,9 @@ fun WaveScreen(
                 ) {
                     Text(
                         text = if (wave.isActive) {
-                            "Следующие треки появятся здесь"
+                            strings.wave.emptyActive
                         } else {
-                            "Нажмите «Запустить волну», чтобы начать подбор"
+                            strings.wave.emptyIdle
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -278,7 +295,7 @@ fun WaveScreen(
                     )
                     Spacer(Modifier.size(8.dp))
                     Text(
-                        text = "Добавляем новые рекомендации…",
+                        text = strings.wave.loadingMore,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -296,18 +313,10 @@ private fun waveSubtitle(
     isActive: Boolean,
     current: RecommendationItem?,
     coldStart: Boolean,
+    strings: AppStrings,
 ): String = when {
-    coldStart -> "Холодный старт"
-    isActive && current != null -> sourceBucketLabel(current.sourceBucket)
-    isActive -> "Волна играет"
-    else -> "Ваша персональная волна"
-}
-
-private fun sourceBucketLabel(bucket: String): String = when (bucket) {
-    "graph_discovery" -> "Похожие треки"
-    "familiar" -> "Знакомые мотивы"
-    "social" -> "Выбор слушателей"
-    "exploration" -> "Новые открытия"
-    "cold_start" -> "Старт подбора"
-    else -> bucket.ifBlank { "Рекомендации" }
+    coldStart -> strings.wave.coldStart
+    isActive && current != null -> strings.wave.bucketLabel(current.sourceBucket)
+    isActive -> strings.wave.wavePlaying
+    else -> strings.wave.personalWave
 }

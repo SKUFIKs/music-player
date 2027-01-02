@@ -1,0 +1,19 @@
+CREATE TABLE blacklist_entries (
+    entry_type TEXT NOT NULL,
+    entry_value TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (entry_type, entry_value)
+);
+
+selectAll:
+SELECT * FROM blacklist_entries;
+
+insertEntry:
+INSERT OR IGNORE INTO blacklist_entries(entry_type, entry_value, created_at)
+VALUES (?, ?, ?);
+
+deleteEntry:
+DELETE FROM blacklist_entries WHERE entry_type = ? AND entry_value = ?;
+
+deleteAll:
+DELETE FROM blacklist_entries;

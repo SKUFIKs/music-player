@@ -2,6 +2,8 @@ package app.music.ui
 
 import app.music.domain.AdminInvite
 import app.music.domain.AdminOverview
+import app.music.domain.AppLanguage
+import app.music.domain.AppThemeMode
 import app.music.domain.LyricLine
 import app.music.domain.Lyrics
 import app.music.domain.DownloadsState
@@ -74,6 +76,7 @@ data class WaveUiState(
     val isActive: Boolean = false,
     val hasLoaded: Boolean = false,
     val batchId: String? = null,
+    val sessionId: String? = null,
     val coldStart: Boolean = false,
     val items: List<RecommendationItem> = emptyList(),
     val current: RecommendationItem? = null,
@@ -142,6 +145,8 @@ val ADMIN_PERIOD_OPTIONS = listOf(7, 30, 90)
 val ADMIN_INVITE_DURATION_OPTIONS = listOf(24, 72, 168, 720)
 
 data class AppUiState(
+    val language: AppLanguage = AppLanguage.RUSSIAN,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val session: SessionUiState = SessionUiState.Checking,
     val authNotice: String? = null,
     val authForm: AuthFormUiState = AuthFormUiState(),

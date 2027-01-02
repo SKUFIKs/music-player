@@ -214,14 +214,32 @@ func TestAdminOverviewAndInvitesE2E(t *testing.T) {
 		t.Errorf("catalog counts = tracks %d playlists %d, want 2/0", summary.TotalTracks, summary.TotalPlaylists)
 	}
 
-	wantEventTypes := []string{"play_complete", "skip", "repeat", "like", "dislike"}
+	wantEventTypes := []struct {
+		eventType string
+		count     int
+		share     float64
+	}{
+		{"play_complete", 1, 0.2},
+		{"skip", 1, 0.2},
+		{"repeat", 1, 0.2},
+		{"like", 1, 0.2},
+		{"dislike", 1, 0.2},
+		{"add_to_playlist", 0, 0},
+	}
 	if len(overview.EventTypes) != len(wantEventTypes) {
 		t.Fatalf("event_types length = %d, want %d", len(overview.EventTypes), len(wantEventTypes))
 	}
-	for i, wantType := range wantEventTypes {
+	for i, want := range wantEventTypes {
 		item := overview.EventTypes[i]
-		if item.EventType != wantType || item.Count != 1 || !almostEqual(item.Share, 0.2) {
-			t.Errorf("event_types[%d] = %+v, want type %s count 1 share 0.2", i, item, wantType)
+		if item.EventType != want.eventType || item.Count != want.count || !almostEqual(item.Share, want.share) {
+			t.Errorf(
+				"event_types[%d] = %+v, want type %s count %d share %v",
+				i,
+				item,
+				want.eventType,
+				want.count,
+				want.share,
+			)
 		}
 	}
 
